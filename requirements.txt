@@ -1,0 +1,11 @@
+# 剑行助手核心依赖（保持轻量，不含重型全量包）
+PySide6-Essentials>=6.6
+mss>=9.0
+numpy>=1.26
+opencv-python-headless>=4.8
+pynput>=1.7
+Pillow>=10.0
+
+# OCR 按需使用（首次点击 OCR 时自动加载，平时不占内存；本框架已默认安装）
+rapidocr>=3.0
+onnxruntime>=1.17

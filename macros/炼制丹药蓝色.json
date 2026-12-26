@@ -1,0 +1,10 @@
+{
+  "name": "炼制丹药蓝色",
+  "steps": [],
+  "start_delay_s": 3.0,
+  "max_duration_s": 180.0,
+  "step_retries": 1,
+  "on_error": "goto_main",
+  "max_task_retries": 2,
+  "remark": ""
+}

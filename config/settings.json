@@ -1,0 +1,42 @@
+{
+  "app_window_width": 1209,
+  "app_window_height": 680,
+  "window_keyword": "问剑长生",
+  "bound_hwnd": 0,
+  "auto_activate_window": true,
+  "scale_with_window": true,
+  "default_interval": 0.8,
+  "jitter_ratio": 0.2,
+  "move_duration": 0.18,
+  "hold_ms": 60,
+  "click_jitter_px": 2,
+  "main_anchor_type": "coord",
+  "main_anchor_x": 855,
+  "main_anchor_y": 927,
+  "main_anchor_base_w": 1725,
+  "main_anchor_base_h": 977,
+  "main_anchor_template": "",
+  "popup_close_templates": [],
+  "hotkey_stop": "F9",
+  "hotkey_pause": "F12",
+  "hotkey_record_stop": "F10",
+  "ifelse_split_sizes": [
+    233,
+    578,
+    477
+  ],
+  "log_window_mode": "docked",
+  "log_topmost": true,
+  "log_auto_passthrough": true,
+  "log_float_geometry": [
+    129,
+    286,
+    400,
+    400
+  ],
+  "log_float_opacity": 0.8470588235294118,
+  "log_float_size": [
+    400,
+    400
+  ]
+}

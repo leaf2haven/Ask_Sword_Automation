@@ -1,0 +1,54 @@
+{
+  "version": 2,
+  "groups": [
+    {
+      "name": "分组 1",
+      "enabled": true,
+      "repeat": 1,
+      "items": [
+        {
+          "name": "游戏启动",
+          "repeat": 1,
+          "enabled": true
+        },
+        {
+          "name": "遇到资源更新点确认",
+          "repeat": 1,
+          "enabled": true
+        },
+        {
+          "name": "游戏启动",
+          "repeat": 1,
+          "enabled": true
+        },
+        {
+          "name": "点击踏入仙途",
+          "repeat": 1,
+          "enabled": true
+        }
+      ]
+    }
+  ],
+  "items": [
+    {
+      "name": "游戏启动",
+      "repeat": 1,
+      "enabled": true
+    },
+    {
+      "name": "遇到资源更新点确认",
+      "repeat": 1,
+      "enabled": true
+    },
+    {
+      "name": "游戏启动",
+      "repeat": 1,
+      "enabled": true
+    },
+    {
+      "name": "点击踏入仙途",
+      "repeat": 1,
+      "enabled": true
+    }
+  ]
+}

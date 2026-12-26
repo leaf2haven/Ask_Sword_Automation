@@ -1,0 +1,42 @@
+{
+  "name": "遇到资源更新点确认",
+  "steps": [
+    {
+      "id": "0dab19bf",
+      "type": "if_else",
+      "enabled": true,
+      "x": 0,
+      "y": 0,
+      "base_w": 0,
+      "base_h": 0,
+      "interval": 0.5,
+      "template": "确认.png",
+      "use_template": false,
+      "require_template": false,
+      "search_radius": 180,
+      "threshold": 0.85,
+      "verify_mode": "image",
+      "target_text": "",
+      "timeout_s": 10.0,
+      "key_name": "esc",
+      "note": "",
+      "cond_type": "image",
+      "cond_keyword": "资源已更新",
+      "cond_match_all": false,
+      "cond_roi": [],
+      "macro_name": "",
+      "then_steps": [],
+      "else_steps": [],
+      "cond_auto_click": true,
+      "cond_click_offset_x": 0,
+      "cond_click_offset_y": 0,
+      "cond_click_all": false
+    }
+  ],
+  "start_delay_s": 1.0,
+  "max_duration_s": 120.0,
+  "step_retries": 0,
+  "on_error": "ignore",
+  "max_task_retries": 0,
+  "remark": "IF/ELSE 条件规则事件（可在批量执行或调用宏中直接运行）"
+}

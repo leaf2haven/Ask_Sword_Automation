@@ -1,0 +1,32 @@
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# 运行日志与异常现场截图
+logs/
+*.log
+
+# 编辑器与工作区个人数据
+.vscode/
+.idea/
+.workbuddy/
+.DS_Store
+Thumbs.db
+
+# 本地临时测试产物
+*.tmp
+
+# 本地用户运行状态（开关、窗口位置等，保留在个人电脑）
+config/tasks.json
+
+# 全屏游戏参考截图含角色昵称、区服、宗门公告联系方式等隐私，严禁上传
+# 程序运行时仅依赖 灭星舟/识别模板/ 下的小图标裁剪模板
+templates/reference/*
+!templates/reference/灭星舟/
+templates/reference/灭星舟/*
+!templates/reference/灭星舟/识别模板/
