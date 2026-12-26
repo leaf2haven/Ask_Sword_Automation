@@ -44,8 +44,8 @@ class ToggleSwitch(QAbstractButton):
         p.setBrush(track_color)
         p.drawRoundedRect(track, 12, 12)
 
-        # 圆钮（开启在右，关闭在左）
-        knob_x = 56.0 if self.isChecked() else 36.0
+        # 圆钮（直径 18px，开启贴滑轨最右侧内缩 2px，关闭贴最左侧内缩 2px，左右对称）
+        knob_x = track.right() - 11.0 if self.isChecked() else track.left() + 11.0
         knob_color = QColor("#ffffff") if enabled else QColor("#64748b")
         p.setBrush(knob_color)
         p.setPen(Qt.PenStyle.NoPen)

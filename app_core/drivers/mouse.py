@@ -152,6 +152,35 @@ class HumanMouse:
             _send_mouse(MOUSEEVENTF_LEFTUP)
         return rx, ry
 
+    def drag_path(self, points: list[tuple[float, float]], speed_px_s: float = 2400.0) -> None:
+        """按住左键沿折线路径连续滑动：相邻点之间按约 12px 步长插值，绝不跳步瞬移。
+
+        全程检查急停标志；无论正常结束还是被停止中断，finally 都保证松开鼠标左键。
+        """
+        if not points or len(points) < 2:
+            return
+        self._abort_if_requested()
+        x0, y0 = int(round(points[0][0])), int(round(points[0][1]))
+        self.move_to(x0, y0, duration=min(0.16, max(0.05, self.move_duration)))
+        self._abort_if_requested()
+        _send_mouse(MOUSEEVENTF_LEFTDOWN)
+        try:
+            for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                self._abort_if_requested()
+                ix1, iy1, ix2, iy2 = int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))
+                dist = math.hypot(ix2 - ix1, iy2 - iy1)
+                n = max(1, int(dist / 12.0))
+                dt = max(0.001, dist / max(200.0, float(speed_px_s)) / n)
+                for i in range(1, n + 1):
+                    if i % 4 == 1:
+                        self._abort_if_requested()
+                    px = int(round(ix1 + (ix2 - ix1) * i / n))
+                    py = int(round(iy1 + (iy2 - iy1) * i / n))
+                    user32.SetCursorPos(px, py)
+                    time.sleep(dt)
+        finally:
+            _send_mouse(MOUSEEVENTF_LEFTUP)
+
     def press_key(self, key_name: str) -> None:
         name = (key_name or "esc").lower().strip()
         vk = VK_MAP.get(name)

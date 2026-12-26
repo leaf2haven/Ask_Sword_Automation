@@ -69,6 +69,13 @@ def _clean_params(raw) -> dict:
         p["ocr_roi_enabled"] = bool(raw.get("ocr_roi_enabled", False)) and p["ocr_roi"] is not None
     return p
 
+
+def _clean_biguan_count(raw) -> int:
+    try:
+        return max(1, min(20, int(round(float(raw)))))
+    except Exception:
+        return 6
+
 LAMP_COLORS = {
     "gray": ("#475569", "空闲（未运行）"),
     "green": ("#22c55e", "正在执行"),
@@ -97,6 +104,7 @@ class TaskPage(QWidget):
             s["key"]: False for b in BUILTIN_TASKS for s in (b.get("subtasks") or [])
         }
         self._builtin_params: dict[str, dict] = {b["key"]: _default_task_params() for b in BUILTIN_TASKS}
+        self._builtin_sub_params: dict[str, dict] = {"df_biguan": {"biguan_count": 6}}
         self._builtin_expanded: set[str] = set()
         self._open_editors: set[str] = set()
         self._open_builtin_params: set[str] = set()
@@ -204,6 +212,7 @@ class TaskPage(QWidget):
                 "builtin_switches": {k: bool(v) for k, v in self._builtin_on.items()},
                 "builtin_sub_switches": {k: bool(v) for k, v in self._builtin_sub_on.items()},
                 "builtin_params": {k: _clean_params(v) for k, v in self._builtin_params.items()},
+                "builtin_sub_params": {"df_biguan": {"biguan_count": self.get_biguan_count()}},
                 "ui_state": {
                     "expanded_builtin": sorted(self._builtin_expanded),
                     "open_builtin_params": sorted(self._open_builtin_params),
@@ -247,6 +256,11 @@ class TaskPage(QWidget):
                     for b in BUILTIN_TASKS:
                         if b["key"] in bparams:
                             self._builtin_params[b["key"]] = _clean_params(bparams[b["key"]])
+                bsubparams = data.get("builtin_sub_params")
+                if isinstance(bsubparams, dict) and isinstance(bsubparams.get("df_biguan"), dict):
+                    self._builtin_sub_params["df_biguan"]["biguan_count"] = _clean_biguan_count(
+                        bsubparams["df_biguan"].get("biguan_count", 6)
+                    )
                 uis = data.get("ui_state")
                 if isinstance(uis, dict):
                     self._builtin_expanded = set(uis.get("expanded_builtin") or [])
@@ -471,7 +485,47 @@ class TaskPage(QWidget):
             "line": row_w, "lamp": lamp, "sw": sw, "parent": parent_key,
             "implemented": s.get("implemented", True),
         }
+        if sk == "df_biguan":
+            wrap = QWidget()
+            wv = QVBoxLayout(wrap)
+            wv.setContentsMargins(0, 0, 0, 0)
+            wv.setSpacing(0)
+            wv.addWidget(row_w)
+
+            bar = QWidget()
+            bh = QHBoxLayout(bar)
+            bh.setContentsMargins(26, 0, 6, 10)
+            bh.setSpacing(8)
+            lbl_cnt = QLabel("闭关次数：")
+            lbl_cnt.setStyleSheet("font-size:13px; color:#cbd5e1;")
+            sp_bg = QSpinBox()
+            sp_bg.setRange(1, 20)
+            sp_bg.setSingleStep(1)
+            sp_bg.setSuffix(" 次")
+            sp_bg.setValue(self.get_biguan_count())
+            sp_bg.setMinimumHeight(28)
+            sp_bg.setMinimumWidth(86)
+            sp_bg.setToolTip("每次运行闭关小任务时最多闭关几次（聚灵石不足仍会提前结束）。第 1 次优先紫露，第 2 次起优先蓝露/绿露。")
+
+            def _on_bg_count(v: int):
+                self._builtin_sub_params.setdefault("df_biguan", {})["biguan_count"] = int(v)
+                self._save_tasks()
+
+            sp_bg.valueChanged.connect(_on_bg_count)
+            note = QLabel("第 1 次优先紫露，第 2 次起优先蓝/绿；聚灵石不足自动提前结束")
+            note.setObjectName("mutedLabel")
+            note.setStyleSheet("font-size:12px; color:#94a3b8;")
+            bh.addWidget(lbl_cnt)
+            bh.addWidget(sp_bg)
+            bh.addWidget(note)
+            bh.addStretch(1)
+            wv.addWidget(bar)
+            self._sub_rows[sk]["biguan_spin"] = sp_bg
+            return wrap
         return row_w
+
+    def get_biguan_count(self) -> int:
+        return _clean_biguan_count((self._builtin_sub_params.get("df_biguan") or {}).get("biguan_count", 6))
 
     def _on_builtin_expand_toggled(self, key: str, on: bool, w: QWidget, btn: QPushButton) -> None:
         if on:
@@ -513,7 +567,7 @@ class TaskPage(QWidget):
     def get_task_run_overrides(self, kind: str, ident: str) -> dict:
         """供执行器读取的任务级参数快照（随运行前实时读取最新值）。"""
         p = self._params_for(kind, ident)
-        return {
+        out = {
             "move_duration": float(p.get("move_duration", 0.18)),
             "hold_ms": int(p.get("hold_ms", 60)),
             "click_jitter_px": int(p.get("click_jitter_px", 2)),
@@ -523,6 +577,9 @@ class TaskPage(QWidget):
             "ocr_roi_enabled": bool(p.get("ocr_roi_enabled", False)),
             "ocr_roi": list(p["ocr_roi"]) if p.get("ocr_roi") else None,
         }
+        if kind == "builtin" and ident == "df_biguan":
+            out["biguan_count"] = self.get_biguan_count()
+        return out
 
     def _populate_sim_param_fields(self, kind: str, ident: str, layout: QVBoxLayout, show_post_click: bool, show_ocr: bool) -> None:
         ref = (kind, ident)
