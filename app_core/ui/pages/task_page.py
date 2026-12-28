@@ -72,9 +72,16 @@ def _clean_params(raw) -> dict:
 
 def _clean_biguan_count(raw) -> int:
     try:
-        return max(1, min(20, int(round(float(raw)))))
+        return max(0, min(20, int(round(float(raw)))))
     except Exception:
         return 6
+
+
+def _clean_small_count(raw, default: int = 1) -> int:
+    try:
+        return max(0, min(10, int(round(float(raw)))))
+    except Exception:
+        return default
 
 LAMP_COLORS = {
     "gray": ("#475569", "空闲（未运行）"),
@@ -104,7 +111,10 @@ class TaskPage(QWidget):
             s["key"]: False for b in BUILTIN_TASKS for s in (b.get("subtasks") or [])
         }
         self._builtin_params: dict[str, dict] = {b["key"]: _default_task_params() for b in BUILTIN_TASKS}
-        self._builtin_sub_params: dict[str, dict] = {"df_biguan": {"biguan_count": 6}}
+        self._builtin_sub_params: dict[str, dict] = {
+            "df_biguan": {"biguan_count": 6},
+            "df_lilian": {"xiushan_count": 1, "zm_refresh_count": 1},
+        }
         self._builtin_expanded: set[str] = set()
         self._open_editors: set[str] = set()
         self._open_builtin_params: set[str] = set()
@@ -212,7 +222,10 @@ class TaskPage(QWidget):
                 "builtin_switches": {k: bool(v) for k, v in self._builtin_on.items()},
                 "builtin_sub_switches": {k: bool(v) for k, v in self._builtin_sub_on.items()},
                 "builtin_params": {k: _clean_params(v) for k, v in self._builtin_params.items()},
-                "builtin_sub_params": {"df_biguan": {"biguan_count": self.get_biguan_count()}},
+                "builtin_sub_params": {
+                    "df_biguan": {"biguan_count": self.get_biguan_count()},
+                    "df_lilian": {"xiushan_count": self.get_xiushan_count(), "zm_refresh_count": self.get_zm_refresh_count()},
+                },
                 "ui_state": {
                     "expanded_builtin": sorted(self._builtin_expanded),
                     "open_builtin_params": sorted(self._open_builtin_params),
@@ -261,6 +274,12 @@ class TaskPage(QWidget):
                     self._builtin_sub_params["df_biguan"]["biguan_count"] = _clean_biguan_count(
                         bsubparams["df_biguan"].get("biguan_count", 6)
                     )
+                if isinstance(bsubparams, dict) and isinstance(bsubparams.get("df_lilian"), dict):
+                    ll = bsubparams["df_lilian"]
+                    self._builtin_sub_params["df_lilian"] = {
+                        "xiushan_count": _clean_small_count(ll.get("xiushan_count", 1), 1),
+                        "zm_refresh_count": _clean_small_count(ll.get("zm_refresh_count", 1), 1),
+                    }
                 uis = data.get("ui_state")
                 if isinstance(uis, dict):
                     self._builtin_expanded = set(uis.get("expanded_builtin") or [])
@@ -485,7 +504,7 @@ class TaskPage(QWidget):
             "line": row_w, "lamp": lamp, "sw": sw, "parent": parent_key,
             "implemented": s.get("implemented", True),
         }
-        if sk == "df_biguan":
+        if sk in ("df_biguan", "df_lilian"):
             wrap = QWidget()
             wv = QVBoxLayout(wrap)
             wv.setContentsMargins(0, 0, 0, 0)
@@ -496,36 +515,86 @@ class TaskPage(QWidget):
             bh = QHBoxLayout(bar)
             bh.setContentsMargins(26, 0, 6, 10)
             bh.setSpacing(8)
-            lbl_cnt = QLabel("闭关次数：")
-            lbl_cnt.setStyleSheet("font-size:13px; color:#cbd5e1;")
-            sp_bg = QSpinBox()
-            sp_bg.setRange(1, 20)
-            sp_bg.setSingleStep(1)
-            sp_bg.setSuffix(" 次")
-            sp_bg.setValue(self.get_biguan_count())
-            sp_bg.setMinimumHeight(28)
-            sp_bg.setMinimumWidth(86)
-            sp_bg.setToolTip("每次运行闭关小任务时最多闭关几次（聚灵石不足仍会提前结束）。第 1 次优先紫露，第 2 次起优先蓝露/绿露。")
+            if sk == "df_biguan":
+                lbl_cnt = QLabel("闭关次数：")
+                lbl_cnt.setStyleSheet("font-size:13px; color:#cbd5e1;")
+                sp_bg = QSpinBox()
+                sp_bg.setRange(0, 20)
+                sp_bg.setSingleStep(1)
+                sp_bg.setSuffix(" 次")
+                sp_bg.setValue(self.get_biguan_count())
+                sp_bg.setMinimumHeight(28)
+                sp_bg.setMinimumWidth(86)
+                sp_bg.setToolTip("每次运行闭关小任务时最多闭关几次（可设 0：只打开闭关主页面后结束回洞府；聚灵石不足仍会提前结束）。第 1 次优先紫露，第 2 次起优先蓝露/绿露，材料一次性统计只在切换时重开窗口。")
 
-            def _on_bg_count(v: int):
-                self._builtin_sub_params.setdefault("df_biguan", {})["biguan_count"] = int(v)
-                self._save_tasks()
+                def _on_bg_count(v: int):
+                    self._builtin_sub_params.setdefault("df_biguan", {})["biguan_count"] = int(v)
+                    self._save_tasks()
 
-            sp_bg.valueChanged.connect(_on_bg_count)
-            note = QLabel("第 1 次优先紫露，第 2 次起优先蓝/绿；聚灵石不足自动提前结束")
-            note.setObjectName("mutedLabel")
-            note.setStyleSheet("font-size:12px; color:#94a3b8;")
-            bh.addWidget(lbl_cnt)
-            bh.addWidget(sp_bg)
-            bh.addWidget(note)
-            bh.addStretch(1)
+                sp_bg.valueChanged.connect(_on_bg_count)
+                note = QLabel("可设 0 次（只打开闭关主页）；第 1 次紫露优先，后续蓝/绿")
+                note.setObjectName("mutedLabel")
+                note.setStyleSheet("font-size:12px; color:#94a3b8;")
+                bh.addWidget(lbl_cnt)
+                bh.addWidget(sp_bg)
+                bh.addWidget(note)
+                bh.addStretch(1)
+                self._sub_rows[sk]["biguan_spin"] = sp_bg
+            else:
+                lbl_xs = QLabel("修葺次数：")
+                lbl_xs.setStyleSheet("font-size:13px; color:#cbd5e1;")
+                sp_xs = QSpinBox()
+                sp_xs.setRange(0, 10)
+                sp_xs.setSingleStep(1)
+                sp_xs.setSuffix(" 次")
+                sp_xs.setValue(self.get_xiushan_count())
+                sp_xs.setMinimumHeight(28)
+                sp_xs.setMinimumWidth(78)
+                sp_xs.setToolTip("宗门修葺执行次数（可设 0：若显示「前往」也只点进去看一眼就关闭，不修葺）。第 1 次免费修葺，第 2 次起确认消耗后修葺。")
+
+                lbl_rf = QLabel("宗门刷新次数：")
+                lbl_rf.setStyleSheet("font-size:13px; color:#cbd5e1; margin-left:12px;")
+                sp_rf = QSpinBox()
+                sp_rf.setRange(0, 10)
+                sp_rf.setSingleStep(1)
+                sp_rf.setSuffix(" 次")
+                sp_rf.setValue(self.get_zm_refresh_count())
+                sp_rf.setMinimumHeight(28)
+                sp_rf.setMinimumWidth(78)
+                sp_rf.setToolTip("宗门任务刷新次数（可设 0：不刷新，直接接满剩余接取任务）。第 1 次免费刷新，第 2 次起弹确认窗点确定。")
+
+                def _on_ll_param(_v: int = 0):
+                    self._builtin_sub_params["df_lilian"] = {
+                        "xiushan_count": int(sp_xs.value()),
+                        "zm_refresh_count": int(sp_rf.value()),
+                    }
+                    self._save_tasks()
+
+                sp_xs.valueChanged.connect(_on_ll_param)
+                sp_rf.valueChanged.connect(_on_ll_param)
+                note = QLabel("可设 0；修葺首次免费，刷新首次免费，紫及以上自动接取")
+                note.setObjectName("mutedLabel")
+                note.setStyleSheet("font-size:12px; color:#94a3b8;")
+                bh.addWidget(lbl_xs)
+                bh.addWidget(sp_xs)
+                bh.addWidget(lbl_rf)
+                bh.addWidget(sp_rf)
+                bh.addWidget(note)
+                bh.addStretch(1)
+                self._sub_rows[sk]["xiushan_spin"] = sp_xs
+                self._sub_rows[sk]["zm_refresh_spin"] = sp_rf
             wv.addWidget(bar)
-            self._sub_rows[sk]["biguan_spin"] = sp_bg
             return wrap
         return row_w
 
     def get_biguan_count(self) -> int:
         return _clean_biguan_count((self._builtin_sub_params.get("df_biguan") or {}).get("biguan_count", 6))
+
+    def get_xiushan_count(self) -> int:
+        return _clean_small_count((self._builtin_sub_params.get("df_lilian") or {}).get("xiushan_count", 1), 1)
+
+    def get_zm_refresh_count(self) -> int:
+        return _clean_small_count((self._builtin_sub_params.get("df_lilian") or {}).get("zm_refresh_count", 1), 1)
 
     def _on_builtin_expand_toggled(self, key: str, on: bool, w: QWidget, btn: QPushButton) -> None:
         if on:
@@ -579,6 +648,9 @@ class TaskPage(QWidget):
         }
         if kind == "builtin" and ident == "df_biguan":
             out["biguan_count"] = self.get_biguan_count()
+        if kind == "builtin" and ident == "df_lilian":
+            out["xiushan_count"] = self.get_xiushan_count()
+            out["zm_refresh_count"] = self.get_zm_refresh_count()
         return out
 
     def _populate_sim_param_fields(self, kind: str, ident: str, layout: QVBoxLayout, show_post_click: bool, show_ocr: bool) -> None:

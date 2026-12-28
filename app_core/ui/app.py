@@ -72,6 +72,7 @@ class MainWindow(QMainWindow):
         self._task_seq_counter: int = 0
         self._active_task_seq: int | None = None
         self._active_task_t0: float | None = None
+        self._pending_task_start: tuple[int, str, str] | None = None
         self._batch_t0: float | None = None
         self._batch_last_s: float = 0.0
         self._rec_page = None
@@ -740,8 +741,8 @@ class MainWindow(QMainWindow):
         if self.is_running():
             LOG_BUS.info(f"已将 {added} 个任务加入排队，当前任务结束后会自动接着一个一个执行")
         else:
-            # 新一轮一键执行：重置左上角当前总用时并清空上一轮计时树
-            self._batch_t0 = time.perf_counter()
+            # 新一轮一键执行：重置左上角当前总用时并清空上一轮计时树（内置任务等游戏就绪后再开始正式计时）
+            self._batch_t0 = None
             self._batch_last_s = 0.0
             if hasattr(self, "log_panel"):
                 self.log_panel.batch_reset()
@@ -807,10 +808,17 @@ class MainWindow(QMainWindow):
                 continue
             self._task_seq_counter += 1
             self._active_task_seq = self._task_seq_counter
-            self._active_task_t0 = time.perf_counter()
-            if hasattr(self, "log_panel"):
-                self.log_panel.task_started(self._active_task_seq, str(desc["id"]), desc["name"])
-            LOG_BUS.info(f"—— 开始执行任务「{desc['name']}」" + (f"（后面还有 {len(self._task_queue)} 个排队）" if self._task_queue else "") + " ——")
+            if desc["kind"] == "builtin":
+                # 内置任务先经过「游戏就绪门」：游戏未启动/登录期间不计时、不建任务行，收到 game_ready 再正式计时
+                self._active_task_t0 = None
+                self._pending_task_start = (self._active_task_seq, str(desc["id"]), desc["name"])
+                LOG_BUS.info(f"任务「{desc['name']}」已提交执行器（若游戏未启动或停在登录页，将先启动并登录游戏，进入主界面后开始计时）")
+            else:
+                self._active_task_t0 = time.perf_counter()
+                self._pending_task_start = None
+                if hasattr(self, "log_panel"):
+                    self.log_panel.task_started(self._active_task_seq, str(desc["id"]), desc["name"])
+                LOG_BUS.info(f"—— 开始执行任务「{desc['name']}」" + (f"（后面还有 {len(self._task_queue)} 个排队）" if self._task_queue else "") + " ——")
             break
         self.task_page.refresh_runtime()
 
@@ -852,11 +860,25 @@ class MainWindow(QMainWindow):
         try:
             hwnd = self.resolve_run_hwnd()
         except Exception as e:
-            if quiet:
-                LOG_BUS.error(f"启动任务失败（目标窗口无效）：{e}")
+            fallback_hwnd = None
+            if builtin_key is not None:
+                try:
+                    from ..drivers.win32 import find_game_window
+                    fw = find_game_window()
+                    if fw and fw.get("hwnd"):
+                        fallback_hwnd = int(fw["hwnd"])
+                except Exception:
+                    pass
+            if fallback_hwnd is not None:
+                hwnd = fallback_hwnd
+                self.bound_hwnd = hwnd
+                LOG_BUS.info(f"原绑定窗口已失效，自动识别当前启动器/游戏窗口（句柄 {hwnd}）")
             else:
-                QMessageBox.warning(self, "未绑定窗口", str(e))
-            return
+                if quiet:
+                    LOG_BUS.error(f"启动任务失败（目标窗口无效）：{e}")
+                else:
+                    QMessageBox.warning(self, "未绑定窗口", str(e))
+                return
 
         self._run_origin = origin
         if origin is None:
@@ -871,7 +893,7 @@ class MainWindow(QMainWindow):
         if origin and origin.get("name"):
             self.runner_thread.executor.progress_info["origin_name"] = origin["name"]
         self.runner_thread.finished_summary.connect(self._on_run_finished)
-        if self._batch_t0 is None:
+        if self._batch_t0 is None and builtin_key is None:
             self._batch_t0 = time.perf_counter()
             self._batch_last_s = 0.0
         self.runner_thread.start()
@@ -913,7 +935,7 @@ class MainWindow(QMainWindow):
         # 先把当前线程结束前最后发出的步骤计时事件排空归位，再结算该任务总用时（防止收尾步骤串到下一任务）
         if hasattr(self, "log_panel"):
             for ev in LOG_BUS.drain_events(500):
-                self.log_panel.step_finished(ev)
+                self._handle_bus_event(ev)
 
         # 记录刚完成任务的总用时
         if self._active_task_seq is not None and self._active_task_t0 is not None and hasattr(self, "log_panel"):
@@ -922,6 +944,7 @@ class MainWindow(QMainWindow):
             self.log_panel.task_finished(self._active_task_seq, t_dur, t_status)
         self._active_task_seq = None
         self._active_task_t0 = None
+        self._pending_task_start = None
 
         # 非手动急停时，自动接着执行下一个排队任务（一个一个来）
         if not was_user_stop and self._task_queue and not self.is_running():
@@ -973,6 +996,26 @@ class MainWindow(QMainWindow):
             self._sync_float_input_mode(force=True)
             self.lbl_run_info.setText("已暂停（按 F12 继续）" if paused else "继续运行中")
 
+    def _handle_bus_event(self, ev: dict) -> None:
+        if ev.get("type") == "game_ready":
+            # 游戏真正进入主界面后才把后台句柄同步给主窗口并启动正式计时
+            h = ev.get("hwnd")
+            if h:
+                self.bound_hwnd = int(h)
+            if self._pending_task_start is not None:
+                seq, tkey, tname = self._pending_task_start
+                self._pending_task_start = None
+                now = time.perf_counter()
+                self._active_task_t0 = now
+                if self._batch_t0 is None:
+                    self._batch_t0 = now
+                    self._batch_last_s = 0.0
+                if hasattr(self, "log_panel"):
+                    self.log_panel.task_started(seq, tkey, tname)
+                LOG_BUS.info(f"—— 开始执行任务「{tname}」（已进入游戏主界面，正式计时） ——")
+            return
+        self.log_panel.step_finished(ev)
+
     def _poll_ui(self) -> None:
         items = LOG_BUS.drain(200)
         for lv, msg in items:
@@ -982,7 +1025,7 @@ class MainWindow(QMainWindow):
             sb.setValue(sb.maximum())
 
         for ev in LOG_BUS.drain_events(200):
-            self.log_panel.step_finished(ev)
+            self._handle_bus_event(ev)
 
         now_perf = time.perf_counter()
         total_s = (now_perf - self._batch_t0) if self._batch_t0 is not None else self._batch_last_s
