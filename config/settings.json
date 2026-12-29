@@ -1,5 +1,5 @@
 {
-  "app_window_width": 1209,
+  "app_window_width": 960,
   "app_window_height": 680,
   "window_keyword": "问剑长生",
   "bound_hwnd": 0,
@@ -38,5 +38,8 @@
   "log_float_size": [
     400,
     400
-  ]
+  ],
+  "ui_theme": "light",
+  "log_body_expanded": false,
+  "auto_pop_log_on_run": true
 }

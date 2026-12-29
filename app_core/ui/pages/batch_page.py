@@ -10,12 +10,14 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTreeWidget,
     QTreeWidgetItem,
@@ -25,7 +27,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtWidgets import QAbstractItemView, QInputDialog
 
 from ...engine.models import list_if_rule_names, list_macro_names
-from ..widgets import sep, title
+from ..theme import PALETTES
+from ..widgets import EdgeDrawer, STICKER_SMALL_SIZE, sep, sticker_label, sub, title
 
 ROLE_UID = Qt.ItemDataRole.UserRole
 ROLE_KIND = Qt.ItemDataRole.UserRole + 1
@@ -65,20 +68,30 @@ class BatchPage(QWidget):
         from ...config import ROOT_DIR
         self._plan_path = ROOT_DIR / "config" / "batch_plan.json"
 
+        self._ui_mode = getattr(ctx, "_ui_theme", "dark") if getattr(ctx, "_ui_theme", "dark") in ("dark", "light") else "dark"
         root = QHBoxLayout(self)
-        root.setContentsMargins(22, 16, 22, 16)
-        root.setSpacing(24)
+        root.setContentsMargins(20, 14, 20, 14)
+        root.setSpacing(20)
 
-        # ===== 左：宏选择库 =====
+        # ===== 左：宏选择库 + 分组列表框（圆角卡片） =====
         left = QWidget()
+        left.setMinimumWidth(0)
+        if hasattr(self.ctx, "register_card_widget"):
+            self.ctx.register_card_widget(left)
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(10)
-        ll.addWidget(title("① 选择宏 / IF 事件"))
+        ll.setContentsMargins(16, 14, 16, 14)
+        ll.setSpacing(8)
+        l_title_row = QHBoxLayout()
+        l_title_row.setContentsMargins(0, 0, 0, 0)
+        l_title_row.addWidget(title("① 选择宏 / IF 事件"))
+        l_title_row.addWidget(sticker_label("沉迷玉柬.png", STICKER_SMALL_SIZE))
+        l_title_row.addStretch(1)
+        ll.addLayout(l_title_row)
         tip = QLabel("蓝色【IF】项是封装好的条件规则事件，与普通宏一样可直接加入分组执行：")
         tip.setObjectName("mutedLabel")
         tip.setWordWrap(True)
         tip.setMinimumWidth(0)
+        tip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         ll.addWidget(tip)
 
         frow = QHBoxLayout()
@@ -96,19 +109,38 @@ class BatchPage(QWidget):
 
         self.lib_list = QListWidget()
         self.lib_list.setMinimumWidth(0)
+        self.lib_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.lib_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.lib_list.itemDoubleClicked.connect(lambda _it: self.add_checked())
-        ll.addWidget(self.lib_list, 1)
+        ll.addWidget(self.lib_list, 3)
+
+        # 分组列表框：集中展示当前有哪些分组、每组宏数与循环次数，点击即选中为当前目标组
+        self.lbl_group_list_cap = QLabel("分组列表（点击切换「当前组」，双击重命名）")
+        self.lbl_group_list_cap.setObjectName("mutedLabel")
+        self.lbl_group_list_cap.setStyleSheet("font-weight:bold; background:transparent;")
+        ll.addWidget(self.lbl_group_list_cap)
+        self.group_list = QListWidget()
+        self.group_list.setObjectName("batchGroupList")
+        self.group_list.setMinimumWidth(0)
+        self.group_list.setMinimumHeight(86)
+        self.group_list.setMaximumHeight(158)
+        self.group_list.setToolTip("显示全部分组情况；单击某组即在右侧队列中选中该组，点「把勾选的宏加入当前组」即加入该组")
+        self.group_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.group_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.group_list.itemClicked.connect(self._on_group_list_item_clicked)
+        self.group_list.itemDoubleClicked.connect(lambda _it: self.rename_group())
+        ll.addWidget(self.group_list, 2)
 
         b_add = QPushButton("把勾选的宏加入当前组 ↓")
         b_add.setProperty("role", "primary")
-        b_add.setMinimumHeight(44)
-        b_add.setStyleSheet("font-size:15px; font-weight:bold;")
+        b_add.setMinimumHeight(40)
+        b_add.setStyleSheet("font-size:14px; font-weight:bold;")
         b_add.clicked.connect(self.add_checked)
         ll.addWidget(b_add)
 
         b_del_lib = QPushButton("从队列移除勾选项 ✕")
-        b_del_lib.setMinimumHeight(40)
-        b_del_lib.setStyleSheet("font-size:14px; font-weight:bold;")
+        b_del_lib.setMinimumHeight(34)
+        b_del_lib.setStyleSheet("font-size:13px; font-weight:bold;")
         b_del_lib.setToolTip("把左栏勾选的所有宏 /【IF】事件从右侧执行队列中全部移除（只移出队列，不删除你的宏文件）")
         b_del_lib.clicked.connect(self.remove_checked_from_queue)
         ll.addWidget(b_del_lib)
@@ -118,18 +150,24 @@ class BatchPage(QWidget):
         ll.addWidget(b_ref)
         root.addWidget(left, 2)
 
-        # ===== 右：分组与执行队列 =====
+        # ===== 右：分组与执行队列（圆角卡片 + 右缘参数抽屉） =====
         right = QWidget()
+        right.setMinimumWidth(0)
+        if hasattr(self.ctx, "register_card_widget"):
+            self.ctx.register_card_widget(right)
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(9)
-        rl.addWidget(title("② 分组与执行顺序（先跑第 1 组，再依次跑后面的组）"))
-        tip2 = QLabel("蓝色大行为分组（一批宏），下方为组内宏。可拖拽调整顺序或跨组移动，也可选中某组后把左侧宏加入该组：")
+        rl.setContentsMargins(16, 14, 16, 14)
+        rl.setSpacing(10)
+        rl.addWidget(title("② 分组与执行顺序"))
+        tip2 = QLabel("先跑第 1 组再跑后面的组。蓝色大行为分组，下方为组内宏，可拖拽排序；循环与参数在右边栏小箭头里：")
         tip2.setObjectName("mutedLabel")
         tip2.setWordWrap(True)
+        tip2.setMinimumWidth(0)
+        tip2.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         rl.addWidget(tip2)
 
         self.tree = _QueueTree(self._after_drag, on_delete_key=self.remove_item)
+        self.tree.setMinimumWidth(0)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_tree_menu)
         self.tree.setColumnCount(1)
@@ -141,86 +179,9 @@ class BatchPage(QWidget):
         self.tree.itemSelectionChanged.connect(self._sync_boxes)
         rl.addWidget(self.tree, 1)
 
-        grow = QHBoxLayout()
-        grow.setSpacing(8)
-        for label, fn in (
-            ("新建组", self.new_group),
-            ("重命名组", self.rename_group),
-            ("删除选中组", self.delete_selected_group),
-            ("清空队列", self.clear_queue),
-        ):
-            b = QPushButton(label)
-            b.clicked.connect(fn)
-            grow.addWidget(b)
-        grow.addStretch()
-        rl.addLayout(grow)
-
-        brow = QHBoxLayout()
-        brow.setSpacing(8)
-        for label, fn in (
-            ("上移", lambda: self.move_item(-1)),
-            ("下移", lambda: self.move_item(1)),
-            ("删除选中项", self.remove_item),
-        ):
-            b = QPushButton(label)
-            if label == "删除选中项":
-                b.setToolTip("把当前选中的宏、IF 事件或整组从执行队列中删除（Delete 键也可删除；不删除磁盘上的宏文件）")
-            b.clicked.connect(fn)
-            brow.addWidget(b)
-        tip_drag = QLabel("删除选中项可删宏或【IF】事件（也可按 Delete 键 / 右键）")
-        tip_drag.setObjectName("mutedLabel")
-        brow.addWidget(tip_drag)
-        brow.addStretch()
-        rl.addLayout(brow)
-
-        rl.addWidget(sep())
-
-        srow1 = QHBoxLayout()
-        srow1.setSpacing(8)
-        srow1.addWidget(QLabel("本项重复:"))
-        self.sp_repeat = QSpinBox(minimum=1, maximum=999, value=1)
-        self.sp_repeat.setToolTip("选中组内某个宏时，设置该宏一次连续执行的次数")
-        self.sp_repeat.valueChanged.connect(self._change_repeat)
-        srow1.addWidget(self.sp_repeat)
-        srow1.addSpacing(12)
-        srow1.addWidget(QLabel("本组循环:"))
-        self.sp_grepeat = QSpinBox(minimum=1, maximum=999, value=1)
-        self.sp_grepeat.setToolTip("当前这一整组宏整体重复执行多少轮再进入下一组")
-        self.sp_grepeat.valueChanged.connect(self._change_grepeat)
-        srow1.addWidget(self.sp_grepeat)
-        srow1.addSpacing(12)
-        self.cb_group_enabled = QCheckBox("启用该组")
-        self.cb_group_enabled.setChecked(True)
-        self.cb_group_enabled.toggled.connect(self._toggle_group_enabled)
-        srow1.addWidget(self.cb_group_enabled)
-        srow1.addStretch()
-        rl.addLayout(srow1)
-
-        srow2 = QHBoxLayout()
-        srow2.setSpacing(8)
-        lbl_bi = QLabel("宏间隔(s):")
-        lbl_bi.setToolTip("宏与宏之间停顿的秒数")
-        srow2.addWidget(lbl_bi)
-        self.sp_between = QDoubleSpinBox(minimum=0.0, maximum=120.0, value=1.0, singleStep=0.5)
-        self.sp_between.setMaximumWidth(88)
-        srow2.addWidget(self.sp_between)
-        srow2.addSpacing(8)
-        lbl_lp = QLabel("队列循环:")
-        lbl_lp.setToolTip("整个队列（所有分组）整体循环多少次")
-        srow2.addWidget(lbl_lp)
-        self.sp_loop = QSpinBox(minimum=1, maximum=999, value=1)
-        self.sp_loop.setMaximumWidth(88)
-        srow2.addWidget(self.sp_loop)
-        srow2.addSpacing(8)
-        self.cb_continue = QCheckBox("失败后继续下一个")
-        self.cb_continue.setToolTip("某个宏失败后继续执行下一个")
-        self.cb_continue.setChecked(True)
-        srow2.addWidget(self.cb_continue)
-        srow2.addStretch()
-        rl.addLayout(srow2)
-
+        # 主卡片只保留最核心的运行控制按钮，参数按钮统一放进右缘抽屉
         run_row = QHBoxLayout()
-        run_row.setSpacing(12)
+        run_row.setSpacing(10)
         b_run = QPushButton("▶ 开始批量执行")
         b_run.setProperty("role", "primary")
         b_run.setMinimumHeight(44)
@@ -239,10 +200,102 @@ class BatchPage(QWidget):
         rl.addLayout(run_row)
 
         self.status_label = QLabel("当前队列未运行")
-        self.status_label.setStyleSheet("font-size:14px; font-weight:bold; color:#38bdf8;")
+        self.status_label.setMinimumWidth(0)
         rl.addWidget(self.status_label)
 
-        root.addWidget(right, 3)
+        # ===== 右缘抽屉参数面板：整齐分块收纳全部组管理/顺序/循环参数 =====
+        params = QWidget()
+        params.setMinimumWidth(0)
+        pl = QVBoxLayout(params)
+        pl.setContentsMargins(14, 12, 14, 12)
+        pl.setSpacing(8)
+        p_sub_row = QHBoxLayout()
+        p_sub_row.addWidget(sub("分组管理"))
+        p_sub_row.addWidget(sticker_label("女王驾到.png", STICKER_SMALL_SIZE))
+        p_sub_row.addStretch(1)
+        pl.addLayout(p_sub_row)
+        grow = QGridLayout()
+        grow.setSpacing(6)
+        for idx, (label, fn) in enumerate((
+            ("新建组", self.new_group),
+            ("重命名组", self.rename_group),
+            ("删除选中组", self.delete_selected_group),
+            ("清空队列", self.clear_queue),
+        )):
+            b = QPushButton(label)
+            b.clicked.connect(fn)
+            grow.addWidget(b, idx // 2, idx % 2)
+        pl.addLayout(grow)
+        pl.addWidget(sep())
+
+        pl.addWidget(sub("顺序调整"))
+        brow = QGridLayout()
+        brow.setSpacing(6)
+        b_up = QPushButton("上移")
+        b_up.clicked.connect(lambda: self.move_item(-1))
+        b_dn = QPushButton("下移")
+        b_dn.clicked.connect(lambda: self.move_item(1))
+        b_rm = QPushButton("删除选中项")
+        b_rm.setToolTip("把当前选中的宏、IF 事件或整组从执行队列中删除（Delete 键也可删除；不删除磁盘上的宏文件）")
+        b_rm.clicked.connect(self.remove_item)
+        brow.addWidget(b_up, 0, 0)
+        brow.addWidget(b_dn, 0, 1)
+        brow.addWidget(b_rm, 1, 0, 1, 2)
+        pl.addLayout(brow)
+        tip_drag = QLabel("支持拖拽排序、Delete 键或右键删除")
+        tip_drag.setObjectName("mutedLabel")
+        tip_drag.setWordWrap(True)
+        pl.addWidget(tip_drag)
+        pl.addWidget(sep())
+
+        pl.addWidget(sub("循环与执行参数"))
+        # 2×2 网格：每格内部「标签在上、输入框在下」，窄宽度也不挤
+        grid2 = QGridLayout()
+        grid2.setSpacing(8)
+
+        def _cell(title_txt: str, widget: QWidget, tip_txt: str) -> QWidget:
+            box = QWidget()
+            box.setMinimumWidth(0)
+            v = QVBoxLayout(box)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(3)
+            lb = QLabel(title_txt)
+            lb.setObjectName("mutedLabel")
+            lb.setToolTip(tip_txt)
+            v.addWidget(lb)
+            widget.setToolTip(tip_txt)
+            widget.setMinimumWidth(0)
+            v.addWidget(widget)
+            return box
+
+        self.sp_repeat = QSpinBox(minimum=1, maximum=999, value=1)
+        self.sp_repeat.valueChanged.connect(self._change_repeat)
+        self.sp_grepeat = QSpinBox(minimum=1, maximum=999, value=1)
+        self.sp_grepeat.valueChanged.connect(self._change_grepeat)
+        self.sp_between = QDoubleSpinBox(minimum=0.0, maximum=120.0, value=1.0, singleStep=0.5)
+        self.sp_loop = QSpinBox(minimum=1, maximum=999, value=1)
+        for _sp in (self.sp_repeat, self.sp_grepeat, self.sp_between, self.sp_loop):
+            _sp.setMinimumWidth(64)
+            _sp.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        grid2.addWidget(_cell("本项重复", self.sp_repeat, "选中组内某个宏时，设置该宏一次连续执行的次数"), 0, 0)
+        grid2.addWidget(_cell("本组循环", self.sp_grepeat, "当前这一整组宏整体重复执行多少轮再进入下一组"), 0, 1)
+        grid2.addWidget(_cell("宏间隔(s)", self.sp_between, "宏与宏之间停顿的秒数"), 1, 0)
+        grid2.addWidget(_cell("队列循环", self.sp_loop, "整个队列（所有分组）整体循环多少次"), 1, 1)
+        pl.addLayout(grid2)
+
+        self.cb_group_enabled = QCheckBox("启用该组")
+        self.cb_group_enabled.setChecked(True)
+        self.cb_group_enabled.toggled.connect(self._toggle_group_enabled)
+        pl.addWidget(self.cb_group_enabled)
+        self.cb_continue = QCheckBox("失败后继续下一个")
+        self.cb_continue.setToolTip("某个宏失败后继续执行下一个")
+        self.cb_continue.setChecked(True)
+        pl.addWidget(self.cb_continue)
+        pl.addStretch(1)
+
+        self.drawer = EdgeDrawer(right, params, drawer_width=318, label="参数设置", initially_open=False)
+        root.addWidget(self.drawer, 3)
+        self.apply_theme(self._ui_mode)
         self.reload_library()
         self._load_plan()
         self._refresh_tree()
@@ -325,7 +378,8 @@ class BatchPage(QWidget):
             it = QListWidgetItem(f"【IF】{n}" if is_if else n)
             it.setData(Qt.ItemDataRole.UserRole, n)
             if is_if:
-                it.setForeground(QColor("#38bdf8"))
+                p = PALETTES.get(getattr(self, "_ui_mode", "dark"), PALETTES["dark"])
+                it.setForeground(QColor(p["accent"]))
                 it.setToolTip(f"IF 规则事件：{n}（可独立加入队列执行，执行时自动判定条件走 IF/ELSE）")
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if n in checked else Qt.CheckState.Unchecked)
@@ -393,6 +447,7 @@ class BatchPage(QWidget):
             _k, _g, _i, w = self._selected_target()
             if w is not None:
                 cur_uid = w.data(0, ROLE_UID)
+        p = PALETTES.get(getattr(self, "_ui_mode", "dark"), PALETTES["dark"])
         self.tree.blockSignals(True)
         self.tree.clear()
         for gi, g in enumerate(self.groups):
@@ -406,8 +461,8 @@ class BatchPage(QWidget):
             f.setPointSize(11)
             f.setBold(True)
             gw.setFont(0, f)
-            gw.setForeground(0, QColor("#38bdf8" if en else "#94a3b8"))
-            gw.setBackground(0, QColor("#162033" if en else "#101827"))
+            gw.setForeground(0, QColor(p["accent"] if en else p["muted"]))
+            gw.setBackground(0, QColor(p["card_alt"]))
             gw.setSizeHint(0, QSize(max(200, gw.sizeHint(0).width()), 36))
             self.tree.addTopLevelItem(gw)
 
@@ -420,12 +475,13 @@ class BatchPage(QWidget):
                 cw = QTreeWidgetItem([txt])
                 cw.setData(0, ROLE_UID, it["_uid"])
                 cw.setData(0, ROLE_KIND, "item")
-                cw.setForeground(0, QColor("#7dd3fc" if (is_if and ien) else ("#e2e8f0" if ien else "#64748b")))
+                cw.setForeground(0, QColor(p["accent"] if (is_if and ien) else (p["text"] if ien else p["muted"])))
                 cw.setSizeHint(0, QSize(max(200, cw.sizeHint(0).width()), 34))
                 gw.addChild(cw)
         self.tree.expandAll()
         self.tree.blockSignals(False)
         self._rebuilding = False
+        self._refresh_group_list()
 
         # 恢复选中项：优先指定 uid，其次原选中 uid，最后默认选第 1 组
         target_w = self._find_widget_by_uid(cur_uid) if cur_uid else None
@@ -458,7 +514,56 @@ class BatchPage(QWidget):
         if has and _g is not None:
             self.sp_grepeat.setValue(int(_g.get("repeat", 1)))
             self.cb_group_enabled.setChecked(bool(_g.get("enabled", True)))
+        # 同步左侧分组列表框选中态到当前组
+        if hasattr(self, "group_list") and _g is not None:
+            self.group_list.blockSignals(True)
+            for row in range(self.group_list.count()):
+                if self.group_list.item(row).data(ROLE_UID) == _g.get("_uid"):
+                    self.group_list.setCurrentRow(row)
+                    break
+            self.group_list.blockSignals(False)
         self._rebuilding = False
+
+    def _refresh_group_list(self) -> None:
+        if not hasattr(self, "group_list"):
+            return
+        p = PALETTES.get(getattr(self, "_ui_mode", "dark"), PALETTES["dark"])
+        _k, cur_g, _it, _w = self._selected_target() if hasattr(self, "tree") else (None, None, None, None)
+        cur_uid = cur_g.get("_uid") if cur_g is not None else None
+        self.group_list.blockSignals(True)
+        self.group_list.clear()
+        sel_row = -1
+        for i, g in enumerate(self.groups):
+            rep = int(g.get("repeat", 1))
+            en = bool(g.get("enabled", True))
+            txt = f"{i + 1}. {g['name']}（{len(g.get('items', []))} 项" + (f" · 循环{rep}" if rep > 1 else "") + ("）" if en else " · 停用）")
+            li = QListWidgetItem(txt)
+            li.setData(ROLE_UID, g["_uid"])
+            li.setForeground(QColor(p["text"] if en else p["muted"]))
+            li.setToolTip(f"分组：{g['name']}\n宏数量：{len(g.get('items', []))}，循环：{rep} 次，状态：{'启用' if en else '停用'}\n单击选中为当前目标组")
+            self.group_list.addItem(li)
+            if cur_uid is not None and g["_uid"] == cur_uid:
+                sel_row = i
+        self.group_list.blockSignals(False)
+        if sel_row >= 0:
+            self.group_list.setCurrentRow(sel_row)
+        self.lbl_group_list_cap.setText(f"分组列表（共 {len(self.groups)} 组，点击切换「当前组」）")
+
+    def _on_group_list_item_clicked(self, item: QListWidgetItem) -> None:
+        uid = item.data(ROLE_UID)
+        tw = self._find_widget_by_uid(uid)
+        if tw is not None:
+            self.tree.setCurrentItem(tw)
+            self.tree.scrollToItem(tw)
+            self._sync_boxes()
+
+    def apply_theme(self, mode: str) -> None:
+        self._ui_mode = mode if mode in ("dark", "light") else "dark"
+        p = PALETTES[self._ui_mode]
+        if hasattr(self, "status_label"):
+            self.status_label.setStyleSheet(f"font-size:14px; font-weight:bold; color:{p['accent']}; background:transparent;")
+        if hasattr(self, "tree"):
+            self._refresh_tree()
 
     def _change_repeat(self, val: int) -> None:
         if self._rebuilding:

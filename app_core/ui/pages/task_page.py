@@ -24,7 +24,7 @@ from ...config import ROOT_DIR
 from ...engine.builtin_tasks import BUILTIN_MAP, BUILTIN_TASKS, REF_H, REF_W
 from ...engine.models import list_macro_names
 from ..canvas import PreviewCanvas
-from ..widgets import ToggleSwitch, sep, sub, title
+from ..widgets import HoverCard, STICKER_SMALL_SIZE, ToggleSwitch, sep, sticker_label, sub, title
 
 
 def _default_task_params() -> dict:
@@ -114,6 +114,8 @@ class TaskPage(QWidget):
         self._builtin_sub_params: dict[str, dict] = {
             "df_biguan": {"biguan_count": 6},
             "df_lilian": {"xiushan_count": 1, "zm_refresh_count": 1},
+            "zm_xiushan": {"xiushan_count": 3},
+            "zm_task": {"zm_refresh_count": 1},
         }
         self._builtin_expanded: set[str] = set()
         self._open_editors: set[str] = set()
@@ -127,19 +129,25 @@ class TaskPage(QWidget):
         self._sw_cache: dict[tuple[str, str], bool] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 18, 28, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 16, 24, 14)
+        root.setSpacing(12)
 
-        # 顶部：标题 + 一键执行 + 全部停止
+        # 顶部：圆角卡片收纳操作栏与状态图例（Windows 设置风格分区）
+        top_card = HoverCard()
+        self._register_card(top_card)
+        tl_card = QVBoxLayout(top_card)
+        tl_card.setContentsMargins(18, 12, 18, 12)
+        tl_card.setSpacing(10)
+
         top = QHBoxLayout()
-        top.setSpacing(12)
+        top.setSpacing(8)
         top.addWidget(title("任务一键执行"))
-        top.addStretch()
+        top.addStretch(1)
         b_run_all = QPushButton("▶ 一键执行")
         b_run_all.setMinimumHeight(44)
-        b_run_all.setMinimumWidth(170)
+        b_run_all.setMinimumWidth(118)
         b_run_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        b_run_all.setStyleSheet("background:#15803d; border:1px solid #22c55e; color:#ffffff; font-size:16px; font-weight:bold; border-radius:6px;")
+        b_run_all.setStyleSheet("background:#15803d; border:1px solid #22c55e; color:#ffffff; font-size:15px; font-weight:bold; border-radius:6px; padding:5px 10px;")
         b_run_all.setToolTip("把所有开关为「开启」的任务（以及当前鼠标点选的一行任务）按从上到下顺序一个一个依次执行")
         b_run_all.clicked.connect(self.run_selected_tasks)
         self.b_run_all = b_run_all
@@ -150,12 +158,12 @@ class TaskPage(QWidget):
         b_stop.clicked.connect(self.stop_all)
         top.addWidget(b_run_all)
         top.addWidget(b_stop)
-        root.addLayout(top)
+        tl_card.addLayout(top)
 
         tip = QLabel("右侧开关只负责「开启/关闭」选择，拨好后点「▶ 一键执行」按从上到下顺序执行。大任务点「展开」可单独勾选小任务；大开关可一键全开/全关下方小任务。「参数」面板与开关选择会自动保存。")
         tip.setObjectName("mutedLabel")
         tip.setWordWrap(True)
-        root.addWidget(tip)
+        tl_card.addWidget(tip)
 
         info_row = QHBoxLayout()
         info_row.setSpacing(14)
@@ -167,16 +175,17 @@ class TaskPage(QWidget):
             l = QLabel(f"● {txt}")
             l.setStyleSheet(f"color:{color}; font-size:13px; font-weight:bold;")
             info_row.addWidget(l)
-        root.addLayout(info_row)
-        root.addWidget(sep())
+        info_row.addWidget(sticker_label("嘿嘿.png", STICKER_SMALL_SIZE))
+        tl_card.addLayout(info_row)
+        root.addWidget(top_card)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.container = QWidget()
         self.cl = QVBoxLayout(self.container)
-        self.cl.setContentsMargins(0, 0, 0, 0)
-        self.cl.setSpacing(0)
+        self.cl.setContentsMargins(2, 4, 6, 4)
+        self.cl.setSpacing(12)
         self.cl.addStretch()
         self.scroll.setWidget(self.container)
         root.addWidget(self.scroll, 1)
@@ -225,6 +234,8 @@ class TaskPage(QWidget):
                 "builtin_sub_params": {
                     "df_biguan": {"biguan_count": self.get_biguan_count()},
                     "df_lilian": {"xiushan_count": self.get_xiushan_count(), "zm_refresh_count": self.get_zm_refresh_count()},
+                    "zm_xiushan": {"xiushan_count": self.get_zm_xiushan_count()},
+                    "zm_task": {"zm_refresh_count": self.get_zm_task_refresh_count()},
                 },
                 "ui_state": {
                     "expanded_builtin": sorted(self._builtin_expanded),
@@ -280,6 +291,14 @@ class TaskPage(QWidget):
                         "xiushan_count": _clean_small_count(ll.get("xiushan_count", 1), 1),
                         "zm_refresh_count": _clean_small_count(ll.get("zm_refresh_count", 1), 1),
                     }
+                if isinstance(bsubparams, dict) and isinstance(bsubparams.get("zm_xiushan"), dict):
+                    self._builtin_sub_params["zm_xiushan"]["xiushan_count"] = _clean_small_count(
+                        bsubparams["zm_xiushan"].get("xiushan_count", 3), 3
+                    )
+                if isinstance(bsubparams, dict) and isinstance(bsubparams.get("zm_task"), dict):
+                    self._builtin_sub_params["zm_task"]["zm_refresh_count"] = _clean_small_count(
+                        bsubparams["zm_task"].get("zm_refresh_count", 1), 1
+                    )
                 uis = data.get("ui_state")
                 if isinstance(uis, dict):
                     self._builtin_expanded = set(uis.get("expanded_builtin") or [])
@@ -329,9 +348,13 @@ class TaskPage(QWidget):
         h_builtin = QHBoxLayout()
         h_builtin.setSpacing(12)
         h_builtin.addWidget(sub("内置固定任务（游戏每日必做）", "#38bdf8"))
+        h_builtin.addWidget(sticker_label("乖巧.png", STICKER_SMALL_SIZE))
         h_builtin.addStretch()
         lbl_b_tip = QLabel("点「展开」查看/勾选小任务；右侧大开关控制全部小任务")
         lbl_b_tip.setObjectName("mutedLabel")
+        lbl_b_tip.setWordWrap(True)
+        lbl_b_tip.setMinimumWidth(0)
+        lbl_b_tip.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         h_builtin.addWidget(lbl_b_tip)
         hw_b = QWidget()
         hw_b.setLayout(h_builtin)
@@ -347,6 +370,7 @@ class TaskPage(QWidget):
         h_custom = QHBoxLayout()
         h_custom.setSpacing(12)
         h_custom.addWidget(sub("自定义任务（自己绑定的宏或分组）", "#22c55e"))
+        h_custom.addWidget(sticker_label("爱你.png", STICKER_SMALL_SIZE))
         h_custom.addStretch()
         b_add = QPushButton("＋ 新建自定义任务")
         b_add.setProperty("role", "primary")
@@ -362,14 +386,19 @@ class TaskPage(QWidget):
         self._custom_insert_index = self.cl.count()
         self.cl.addStretch(1)
 
+    def _register_card(self, w) -> None:
+        if hasattr(self.ctx, "register_card_widget"):
+            self.ctx.register_card_widget(w)
+
     def _make_builtin_row(self, b: dict) -> QWidget:
         key = b["key"]
         subs = b.get("subtasks") or []
         expanded = key in self._builtin_expanded
-        outer = QWidget()
+        outer = HoverCard()
+        self._register_card(outer)
         ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
+        ol.setContentsMargins(12, 4, 12, 8)
+        ol.setSpacing(6)
 
         line_w = _ClickRow()
         line_w.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -428,7 +457,8 @@ class TaskPage(QWidget):
         cl_box.setContentsMargins(36, 0, 6, 8)
         cl_box.setSpacing(0)
         inner = QWidget()
-        inner.setStyleSheet("border-left:2px solid #263449;")
+        inner.setObjectName("subIndentLine")
+        inner.setStyleSheet("")
         il = QVBoxLayout(inner)
         il.setContentsMargins(14, 0, 0, 0)
         il.setSpacing(0)
@@ -461,7 +491,6 @@ class TaskPage(QWidget):
         w_params.setVisible(b_param.isChecked())
         b_param.toggled.connect(lambda on, w=w_params, k=key: self._on_builtin_param_toggled(k, on, w))
         ol.addWidget(w_params)
-        ol.addWidget(sep())
         self._rows[("builtin", key)] = {
             "line": line_w, "lamp": lamp, "sw": sw, "b_cfg": b_param, "w_edit": w_params,
             "b_expand": b_expand, "w_children": w_children,
@@ -504,7 +533,7 @@ class TaskPage(QWidget):
             "line": row_w, "lamp": lamp, "sw": sw, "parent": parent_key,
             "implemented": s.get("implemented", True),
         }
-        if sk in ("df_biguan", "df_lilian"):
+        if sk in ("df_biguan", "df_lilian", "zm_xiushan", "zm_task"):
             wrap = QWidget()
             wv = QVBoxLayout(wrap)
             wv.setContentsMargins(0, 0, 0, 0)
@@ -540,6 +569,54 @@ class TaskPage(QWidget):
                 bh.addWidget(note)
                 bh.addStretch(1)
                 self._sub_rows[sk]["biguan_spin"] = sp_bg
+            elif sk == "zm_xiushan":
+                lbl_xz = QLabel("修葺次数：")
+                lbl_xz.setStyleSheet("font-size:13px; color:#cbd5e1;")
+                sp_xz = QSpinBox()
+                sp_xz.setRange(0, 10)
+                sp_xz.setSingleStep(1)
+                sp_xz.setSuffix(" 次")
+                sp_xz.setValue(self.get_zm_xiushan_count())
+                sp_xz.setMinimumHeight(28)
+                sp_xz.setMinimumWidth(78)
+                sp_xz.setToolTip("今日修葺目标总次数（0~10，默认 3）。程序先读按钮下方「今日剩余次数 R/T」算出今日已修 T-R 次，只补差额到目标值：如已手动修 1 次显示 9/10，设定 3 次则再补 2 次；已达目标或设为 0 则不点修葺。")
+
+                def _on_zx_count(v: int):
+                    self._builtin_sub_params.setdefault("zm_xiushan", {})["xiushan_count"] = int(v)
+                    self._save_tasks()
+
+                sp_xz.valueChanged.connect(_on_zx_count)
+                note_xz = QLabel("按今日已修次数补差额（如 9/10 设 3 次补 2 次）；设 0 或已达目标不点")
+                note_xz.setStyleSheet("font-size:12px; color:#94a3b8;")
+                bh.addWidget(lbl_xz)
+                bh.addWidget(sp_xz)
+                bh.addWidget(note_xz)
+                bh.addStretch(1)
+                self._sub_rows[sk]["xiushan_spin"] = sp_xz
+            elif sk == "zm_task":
+                lbl_zr = QLabel("宗门刷新次数：")
+                lbl_zr.setStyleSheet("font-size:13px; color:#cbd5e1;")
+                sp_zr = QSpinBox()
+                sp_zr.setRange(0, 10)
+                sp_zr.setSingleStep(1)
+                sp_zr.setSuffix(" 次")
+                sp_zr.setValue(self.get_zm_task_refresh_count())
+                sp_zr.setMinimumHeight(28)
+                sp_zr.setMinimumWidth(78)
+                sp_zr.setToolTip("宗门任务刷新次数（可设 0：不刷新，直接一键领取并补接剩余接取任务至 5 槽满）。第 1 次免费刷新，第 2 次起弹确认窗点确定。")
+
+                def _on_zt_count(v: int):
+                    self._builtin_sub_params.setdefault("zm_task", {})["zm_refresh_count"] = int(v)
+                    self._save_tasks()
+
+                sp_zr.valueChanged.connect(_on_zt_count)
+                note_zr = QLabel("第 1 次免费刷新，后续确认消耗；紫及以上自动接取")
+                note_zr.setStyleSheet("font-size:12px; color:#94a3b8;")
+                bh.addWidget(lbl_zr)
+                bh.addWidget(sp_zr)
+                bh.addWidget(note_zr)
+                bh.addStretch(1)
+                self._sub_rows[sk]["zm_refresh_spin"] = sp_zr
             else:
                 lbl_xs = QLabel("修葺次数：")
                 lbl_xs.setStyleSheet("font-size:13px; color:#cbd5e1;")
@@ -596,6 +673,12 @@ class TaskPage(QWidget):
     def get_zm_refresh_count(self) -> int:
         return _clean_small_count((self._builtin_sub_params.get("df_lilian") or {}).get("zm_refresh_count", 1), 1)
 
+    def get_zm_xiushan_count(self) -> int:
+        return _clean_small_count((self._builtin_sub_params.get("zm_xiushan") or {}).get("xiushan_count", 3), 3)
+
+    def get_zm_task_refresh_count(self) -> int:
+        return _clean_small_count((self._builtin_sub_params.get("zm_task") or {}).get("zm_refresh_count", 1), 1)
+
     def _on_builtin_expand_toggled(self, key: str, on: bool, w: QWidget, btn: QPushButton) -> None:
         if on:
             self._builtin_expanded.add(key)
@@ -651,6 +734,10 @@ class TaskPage(QWidget):
         if kind == "builtin" and ident == "df_lilian":
             out["xiushan_count"] = self.get_xiushan_count()
             out["zm_refresh_count"] = self.get_zm_refresh_count()
+        if kind == "builtin" and ident == "zm_xiushan":
+            out["xiushan_count"] = self.get_zm_xiushan_count()
+        if kind == "builtin" and ident == "zm_task":
+            out["zm_refresh_count"] = self.get_zm_task_refresh_count()
         return out
 
     def _populate_sim_param_fields(self, kind: str, ident: str, layout: QVBoxLayout, show_post_click: bool, show_ocr: bool) -> None:
@@ -920,10 +1007,12 @@ class TaskPage(QWidget):
     def _update_row_highlights(self) -> None:
         for kref, row in self._rows.items():
             is_sel = (kref == self._selected_ref)
-            row["line"].setStyleSheet("background:#162033;" if is_sel else "background:transparent;")
+            bg = "rgba(0, 120, 212, 0.26)" if getattr(self.ctx, "_ui_theme", "dark") == "dark" else "rgba(0, 103, 192, 0.12)"
+            row["line"].setStyleSheet(f"background:{bg}; border-radius:8px;" if is_sel else "background:transparent; border-radius:8px;")
         for sk, row in self._sub_rows.items():
             is_sel = (("builtin_sub", sk) == self._selected_ref)
-            row["line"].setStyleSheet("background:#162033;" if is_sel else "background:transparent;")
+            bg = "rgba(0, 120, 212, 0.22)" if getattr(self.ctx, "_ui_theme", "dark") == "dark" else "rgba(0, 103, 192, 0.10)"
+            row["line"].setStyleSheet(f"background:{bg}; border-radius:8px;" if is_sel else "background:transparent; border-radius:8px;")
 
     def apply_builtin_switch(self, key: str, on: bool) -> list[str]:
         """更新内置大开关/子开关状态并保存，返回受影响的所有 builtin id（供队列清理与急停判断）。"""
@@ -1126,10 +1215,11 @@ class TaskPage(QWidget):
 
     def _make_custom_row(self, t: dict) -> QWidget:
         tid = t["id"]
-        outer = QWidget()
+        outer = HoverCard()
+        self._register_card(outer)
         ol = QVBoxLayout(outer)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.setSpacing(0)
+        ol.setContentsMargins(12, 4, 12, 8)
+        ol.setSpacing(6)
 
         line_w = _ClickRow()
         line_w.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1223,7 +1313,6 @@ class TaskPage(QWidget):
         # 模拟点击参数（点击「设置」展开、再点「收起设置」或「设置」收起）
         self._populate_sim_param_fields("custom", tid, el, show_post_click=False, show_ocr=False)
         ol.addWidget(w_edit)
-        ol.addWidget(sep())
 
         ed_name.editingFinished.connect(lambda: (t.__setitem__("name", ed_name.text().strip() or "未命名任务"), lbl_name.setText(t["name"]), self._save_tasks()))
         ed_name.textChanged.connect(lambda s: (t.__setitem__("name", s), lbl_name.setText(s or "未命名任务")))

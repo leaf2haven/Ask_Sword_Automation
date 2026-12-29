@@ -33,3 +33,6 @@ templates/reference/灭星舟/*
 !templates/reference/洞府/
 templates/reference/洞府/*
 !templates/reference/洞府/识别模板/
+!templates/reference/宗门/
+templates/reference/宗门/*
+!templates/reference/宗门/识别模板/

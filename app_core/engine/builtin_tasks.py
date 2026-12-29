@@ -89,6 +89,42 @@ DF_SUBTASKS = [
     },
 ]
 
+ZM_SUBTASKS = [
+    {
+        "key": "zm_xiushan",
+        "name": "宗门修葺",
+        "desc": "底部宗门 → 宗门大殿 → 右上修葺 → 按今日剩余次数补齐到设定目标次数（可设 0）→ 关弹窗再返回宗门主界面",
+        "implemented": True,
+    },
+    {
+        "key": "zm_task",
+        "name": "宗门任务",
+        "desc": "宗门主界面 → 宗门任务 → 自动接取紫及紫以上/一键领取/按设定刷新次数刷新/补接满 5 槽 → 返回宗门主界面",
+        "implemented": True,
+    },
+]
+
+SIGN_SUBTASKS = [
+    {
+        "key": "sign_changsheng",
+        "name": "长生阁每日签到（星官赐福）",
+        "desc": "右侧竖条找长生阁 → 星官赐福签到页点右上角带红点的奖励格 → 奖励窗关空白 → 左下返回灭星舟主页",
+        "implemented": True,
+    },
+    {
+        "key": "sign_yumo",
+        "name": "御魔之境（领取奖励与报名明天）",
+        "desc": "右侧竖条御魔之境 → 有蓝色领取先领并关奖励窗 → 点黄色报名参加明日活动 → 回灭星舟主页",
+        "implemented": True,
+    },
+    {
+        "key": "sign_ziwei",
+        "name": "紫薇宝库免费奖励领取（只领不买）",
+        "desc": "右侧竖条紫薇宝库 → 双卡领取 → 每日特惠发光宝箱 → 天命特惠发光宝箱 → 日/周礼包免费领 → 回主页（绝不点购买充值）",
+        "implemented": True,
+    },
+]
+
 BUILTIN_TASKS = [
     {
         "key": "mxz_daily",
@@ -107,9 +143,16 @@ BUILTIN_TASKS = [
     {
         "key": "zm_daily",
         "name": "宗门 · 每日必做",
-        "desc": "内置固定任务（暂未开放，支持展开子任务列表）",
-        "implemented": False,
-        "subtasks": [],
+        "desc": "大功能总开关控制下方全部小任务；也可展开后单独勾选要执行的小任务",
+        "implemented": True,
+        "subtasks": ZM_SUBTASKS,
+    },
+    {
+        "key": "sign_daily",
+        "name": "每日签到和领取",
+        "desc": "长生阁每日签到、御魔之境奖励与报名、紫薇宝库免费奖励领取",
+        "implemented": True,
+        "subtasks": SIGN_SUBTASKS,
     },
 ]
 
@@ -118,6 +161,8 @@ BUILTIN_MAP = {b["key"]: b for b in BUILTIN_TASKS}
 for _parent_key, _parent_title, _subs in (
     ("mxz_daily", "灭星舟", MXZ_SUBTASKS),
     ("df_daily", "洞府", DF_SUBTASKS),
+    ("zm_daily", "宗门", ZM_SUBTASKS),
+    ("sign_daily", "每日签到", SIGN_SUBTASKS),
 ):
     for _sub in _subs:
         BUILTIN_MAP[_sub["key"]] = {
@@ -128,11 +173,14 @@ for _parent_key, _parent_title, _subs in (
         }
 MXZ_SUB_KEYS = tuple(s["key"] for s in MXZ_SUBTASKS)
 DF_SUB_KEYS = tuple(s["key"] for s in DF_SUBTASKS)
-BUILTIN_SUB_KEYS = MXZ_SUB_KEYS + DF_SUB_KEYS
+ZM_SUB_KEYS = tuple(s["key"] for s in ZM_SUBTASKS)
+SIGN_SUB_KEYS = tuple(s["key"] for s in SIGN_SUBTASKS)
+BUILTIN_SUB_KEYS = MXZ_SUB_KEYS + DF_SUB_KEYS + ZM_SUB_KEYS + SIGN_SUB_KEYS
 MXZ_PARENT_KEY = "mxz_daily"
 
 MXZ_TEMPLATE_DIR = TEMPLATE_DIR / "reference" / "灭星舟" / "识别模板"
 DF_TEMPLATE_DIR = TEMPLATE_DIR / "reference" / "洞府" / "识别模板"
+ZM_TEMPLATE_DIR = TEMPLATE_DIR / "reference" / "宗门" / "识别模板"
 
 # 参考客户区尺寸（灭星舟参考截图原图 1724×970）
 REF_W, REF_H = 1724, 970
@@ -169,6 +217,53 @@ class MxzDailyRunner:
         self._blank_pt_ref = (640, 922)
         # 收益详情弹窗（探索收益/深渊收益等）实测关闭点：弹窗面板下缘下方空白位
         self._reward_close_pt_ref = (862, 885)
+        # 全局弹窗/公告防护（用户全局规则）：任何任务点击前发现遮挡弹窗先点左下角位置关闭
+        self._popup_guard_enabled = True
+        self._popup_guard_busy = False
+
+    # ---------- 全局弹窗防护 ----------
+    def _find_guard_popup_kind(self, img, cr) -> str | None:
+        """快速判断当前是否有需要关掉的公告/广告/残留奖励弹窗；正常页面返回 None。"""
+        # 1) 「恭喜获得」奖励窗标题毫秒级模板（残留奖励窗挡住按钮时也统一关掉）
+        if self._find_tpl(img, "恭喜获得标题.png", threshold=0.80, roi=self._scale_roi((620, 125, 490, 130), cr)) is not None:
+            return "奖励结算弹窗"
+        # 2) 底部公告/广告提示区一次小 OCR：覆盖「点击空白(区域)关闭」「今日/本周不再提醒」「前往查看」等弹窗特征
+        all_txt = self._ocr_text_in(img, cr, (560, 690, 620, 279))
+        has_popup_hint = (
+            ("点击空白" in all_txt and ("关闭" in all_txt or "消失" in all_txt))
+            or any(k in all_txt for k in ("空白区域关闭", "空白处关闭", "任意处关闭", "点击屏幕任意处", "不再提醒", "前往查看"))
+        )
+        if not has_popup_hint:
+            return None
+        # 保护任务自身的确认对话框：带「取消」按钮的是交互确认框（如快速探索确认、修葺/刷新确认），绝不在这里关掉
+        if self._find_cancel_btn(img, cr) is not None:
+            return None
+        return "公告/广告弹窗"
+
+    def _run_global_popup_guard(self, hwnd, dry_run: bool) -> None:
+        """全局规则：任务过程中出现弹窗公告/广告遮挡，点击左下角位置 `(640,922)` 关闭后再继续原任务点击。"""
+        if not self._popup_guard_enabled or self._popup_guard_busy or dry_run or not hwnd:
+            return
+        prev = self._popup_guard_busy
+        self._popup_guard_busy = True
+        try:
+            for layer in range(4):
+                self._check_stop()
+                img, cr = self._grab(hwnd)
+                kind = self._find_guard_popup_kind(img, cr)
+                if kind is None:
+                    return
+                sx, sy = self._sx_sy(cr)
+                # 公告/广告弹窗内部有「不再提醒」勾选框，统一关窗点取窗口左下侧弹窗外安全空白 (35,800)（物理在弹窗外绝不误触内部控件）；
+                # 奖励结算窗则点左下返回图标位 (640,922)。
+                tx, ty = (35 * sx, 800 * sy) if kind == "公告/广告弹窗" else (640 * sx, 922 * sy)
+                self.log("WARN", f"全局弹窗防护：检测到{kind}遮挡界面，按全局规则点击左下角安全位置 ({int(round(tx))},{int(round(ty))}) 关闭（第 {layer + 1} 层）")
+                self._click_fast(tx, ty, cr, hwnd, dry_run, f"全局防护点左下安全位关闭{kind}", post_sleep=0.2)
+                # 最多轮询 0.8s 等这一层消失；未消失下一轮继续补点（上限 4 层防死循环）
+                self._poll_until(hwnd, lambda im, c: self._find_guard_popup_kind(im, c) is None, timeout=0.8, dry_run=dry_run, interval=0.2)
+            self.log("WARN", "全局弹窗防护：连续关闭多层后仍可能存在残留遮挡，继续尝试当前操作（后续点击仍会持续触发防护）")
+        finally:
+            self._popup_guard_busy = prev
 
     # ---------- 基础工具与急停控制 ----------
     def _check_stop(self) -> None:
@@ -322,6 +417,9 @@ class MxzDailyRunner:
 
     def _click(self, cx: float, cy: float, cr, hwnd: int | None, dry_run: bool, desc: str = "") -> None:
         self._check_stop()
+        if self._popup_guard_enabled and not self._popup_guard_busy and not dry_run and hwnd:
+            self._run_global_popup_guard(hwnd, dry_run)
+            self._check_stop()
         cx_i, cy_i = int(round(cx)), int(round(cy))
         tag = desc or "目标"
         if dry_run:
@@ -350,6 +448,9 @@ class MxzDailyRunner:
     def _click_fast(self, cx: float, cy: float, cr, hwnd, dry_run: bool, desc: str = "", post_sleep: float = 0.12) -> None:
         """与 _click 同样的实时原点与激活保护，但点完后只短停 post_sleep（用于奖励窗连续点空白快关）。"""
         self._check_stop()
+        if self._popup_guard_enabled and not self._popup_guard_busy and not dry_run and hwnd:
+            self._run_global_popup_guard(hwnd, dry_run)
+            self._check_stop()
         cx_i, cy_i = int(round(cx)), int(round(cy))
         if dry_run:
             self.log("INFO", f"[试运行] 将快速点击 {desc or '目标'} → ({cx_i}, {cy_i})")
@@ -380,11 +481,19 @@ class MxzDailyRunner:
         self._click_ref(self._blank_pt_ref[0], self._blank_pt_ref[1], cr, hwnd, dry_run, desc)
 
     def _tpl(self, fname: str) -> np.ndarray | None:
+        """统一模板查找：当前 runner 目录 → 灭星舟识别模板 → 洞府识别模板 → templates 根目录（跨任务通用小图标/按钮）。"""
         if fname in self._tpl_cache:
             return self._tpl_cache[fname]
-        p = self.template_dir / fname
-        if not p.exists():
-            self.log("WARN", f"识别模板缺失：{p.name}（将尝试 OCR 兜底）")
+        candidates = (
+            self.template_dir / fname,
+            MXZ_TEMPLATE_DIR / fname,
+            DF_TEMPLATE_DIR / fname,
+            ZM_TEMPLATE_DIR / fname,
+            TEMPLATE_DIR / fname,
+        )
+        p = next((c for c in candidates if c.exists()), None)
+        if p is None:
+            self.log("WARN", f"识别模板缺失：{fname}（将尝试 OCR 兜底）")
             self._tpl_cache[fname] = None
             return None
         arr = imread_unicode(p)
@@ -452,22 +561,77 @@ class MxzDailyRunner:
         return None
 
     # ---------- 灭星舟主页识别与切换 ----------
-    def _back_arrow_match(self, img, cr):
-        return self._find_tpl(img, "返回箭头_大千古界.png", threshold=0.78, roi=self._scale_roi((560, 860, 200, 110), cr))
+    def _back_arrow_match(self, img, cr, roi=None):
+        """统一用根目录 `返回图标1.png` 匹配左下返回箭头（竖屏 (639,923) 与横屏 (50,923) 均 0.996~1.0，普通主页 0 误配）。"""
+        search_roi = roi if roi is not None else self._scale_roi((0, 860, 780, 110), cr)
+        return self._find_tpl(img, "返回图标1.png", threshold=0.85, roi=search_roi)
 
     def _reward_popup_open(self, img, cr) -> bool:
-        """判断收益详情弹窗是否仍在打开：先看按钮模板（含变灰 0.72），再看顶部标题 OCR（兼容 0 道年时按钮完全隐藏的窗口）。"""
-        roi = self._scale_roi((700, 560, 330, 310), cr)
-        if self._find_tpl(img, "一键收取按钮_储物袋.png", threshold=0.72, roi=roi) is not None:
-            return True
-        if self._find_tpl(img, "领取按钮_金色.png", threshold=0.72, roi=roi) is not None:
-            return True
+        """判断收益详情弹窗是否仍在打开：高阈值启用按钮模板（防把确认框蓝取消/金确认误配成收益钮）+ 标题 OCR。"""
+        roi = self._scale_roi((700, 540, 420, 340), cr)
+        # 注意阈值必须 ≥0.90：0.72 下「一键收取」模板会把确认框蓝取消钮配到 0.82、「领取」模板会把金确认钮配到 0.79！
+        # 变灰按钮即使模板低分漏掉，也有下方标题「收益/储物袋」OCR 兜底识别，不会漏判已打开的收益面板。
+        for fname in ("一键收取按钮_储物袋.png", "领取按钮.png"):
+            m = self._find_tpl(img, fname, threshold=0.90, roi=roi)
+            if m is not None and self._btn_is_enabled_color(img, int(m.center[0]), int(m.center[1])):
+                return True
         items = self._ocr(img, roi=self._scale_roi((620, 95, 500, 95), cr))
         for it in items:
             t = _compact(getattr(it, "text", ""))
             if "收益" in t or "储物袋" in t:
                 return True
         return False
+
+    def _find_cancel_btn(self, img, cr):
+        """在模态弹窗左下取消按钮区找「取消」按钮（蓝/灰蓝可点），返回 (cx, cy) 或 None。"""
+        items = self._ocr(img, roi=self._scale_roi((610, 500, 250, 210), cr))
+        for it in items:
+            t = _compact(getattr(it, "text", ""))
+            if t == "取消" or (t.endswith("取消") and len(t) <= 4):
+                return (int(it.center_x), int(it.center_y))
+        return None
+
+    def _dismiss_modal_confirm_if_open(self, hwnd, img, cr, dry_run: bool, desc: str = "关闭确认弹窗(点取消)") -> bool:
+        """若当前开着带「取消/确认(确定)」双按钮的模态确认框，点「取消」关闭并返回 True。
+
+        这类模态确认框点窗外空白 (640,922) 无效，绝不能拿点空白关奖励窗的方式去关它。
+        """
+        c_pos = self._find_cancel_btn(img, cr)
+        if c_pos is not None and self._find_dialog_confirm_btn(img, cr) is not None:
+            self._click(c_pos[0], c_pos[1], cr, hwnd, dry_run, desc)
+            self._poll_until(hwnd, lambda im, c: self._find_cancel_btn(im, c) is None, timeout=1.5, dry_run=dry_run, interval=0.15)
+            return True
+        return False
+
+    def _find_dialog_confirm_btn(self, img, cr):
+        """统一识别确认弹窗右侧金色确认按钮（返回带 .center 的对象或 None）。
+
+        - 「确定」字样直接匹配根目录 `templates/确认按钮.png`（实测云尾/修葺确定钮 0.82，非弹窗页 <0.45）；
+        - 「确认」字样（如快速探索弹窗）在右侧 ROI 用 OCR 精确读「确认」+ 金色启用颜色兜底；
+        - 只在右侧 ROI (x≥850) 搜索，物理避开左侧蓝色「取消」按钮。
+        """
+        sx, sy = self._sx_sy(cr)
+        roi_cfm = self._scale_roi((850, 490, 260, 200), cr)
+        m_dq = self._find_tpl(img, "确认按钮.png", threshold=0.78, roi=roi_cfm)
+        if m_dq is not None and self._btn_is_enabled_color(img, int(m_dq.center[0]), int(m_dq.center[1])):
+            return m_dq
+        items = self._ocr(img, roi=self._scale_roi((850, 500, 260, 190), cr))
+        for it in items:
+            t = _compact(getattr(it, "text", ""))
+            if t in ("确认", "确定") or (len(t) <= 4 and (t.endswith("确认") or t.endswith("确定")) and "取消" not in t):
+                cx, cy = int(it.center_x), int(it.center_y)
+                if self._btn_is_enabled_color(img, cx, cy):
+                    import types as _t
+                    return _t.SimpleNamespace(center=(cx, cy), score=float(getattr(it, "score", 1.0)), x=cx - 60, y=cy - 25, w=120, h=50)
+        return None
+
+    def _park_mouse(self, cr, hwnd, ref_xy: tuple[int, int] = (700, 500)) -> None:
+        """把鼠标移离刚点过的功能图标，避免悬停发光改变图标外观导致下一轮模板匹配掉分。"""
+        try:
+            mx, my = self._ref_to_client(ref_xy[0], ref_xy[1], cr)
+            self.mouse.move_to(int(cr.left) + mx, int(cr.top) + my, duration=0.08)
+        except Exception:
+            pass
 
     def _close_reward_popup(self, hwnd, dry_run: bool, max_rounds: int = 5) -> bool:
         """统一委托给 close_reward_window_fast：同时处理挂机收益详情窗与它上方叠出的「恭喜获得」奖励窗。"""
@@ -588,12 +752,12 @@ class MxzDailyRunner:
         prev_hwnd_seen = cur_hwnd
         ever_real_window = bool(cur_hwnd and is_window(cur_hwnd))
         start_tpl = None
-        sp = TEMPLATE_DIR / "启动游戏.png"
-        if sp.exists():
+        sp = next((p for p in (TEMPLATE_DIR / "启动游戏按钮.png", TEMPLATE_DIR / "启动游戏.png") if p.exists()), None)
+        if sp is not None:
             start_tpl = imread_unicode(str(sp))
         confirm_tpl = None
-        cp = TEMPLATE_DIR / "确认.png"
-        if cp.exists():
+        cp = next((p for p in (TEMPLATE_DIR / "确认按钮.png", TEMPLATE_DIR / "确认.png") if p.exists()), None)
+        if cp is not None:
             confirm_tpl = imread_unicode(str(cp))
 
         self.log("INFO", "【游戏就绪检查】确认游戏已启动并进入灭星舟主界面（未就绪前不执行任何日常点击与计时）…")
@@ -666,7 +830,7 @@ class MxzDailyRunner:
                 m_cfm = None
                 if confirm_tpl is not None:
                     from ..vision.matcher import match_template as _mt
-                    ms = _mt(img, confirm_tpl, threshold=0.85, max_results=1)
+                    ms = _mt(img, confirm_tpl, threshold=0.78, max_results=1, roi=self._scale_roi((560, 380, 620, 320), cr))
                     m_cfm = ms[0] if ms else None
                 if m_cfm is not None:
                     self._click(m_cfm.center[0], m_cfm.center[1], cr, target_hwnd, dry_run, "资源已更新提示「确认」按钮")
@@ -854,10 +1018,14 @@ class MxzDailyRunner:
 
     def _find_claimable_btn(self, img, cr) -> tuple[int, int, str] | None:
         """找挂机收益面板里可点的「一键收取 / 一键领取 / 领取」按钮（蓝/金启用色校验，灰钮与带角标漏分都不怕）。"""
-        roi_btn = self._scale_roi((660, 540, 420, 340), cr)
+        roi_btn = self._scale_roi((660, 520, 420, 360), cr)
         m_bag = self._find_tpl(img, "一键收取按钮_储物袋.png", threshold=0.82, roi=roi_btn)
         if m_bag is not None and self._btn_is_enabled_color(img, int(m_bag.center[0]), int(m_bag.center[1])):
             return int(m_bag.center[0]), int(m_bag.center[1]), f"一键收取(模板 {m_bag.score:.2f})"
+
+        m_gold = self._find_tpl(img, "领取按钮.png", threshold=0.86, roi=roi_btn)
+        if m_gold is not None and self._btn_is_enabled_color(img, int(m_gold.center[0]), int(m_gold.center[1])):
+            return int(m_gold.center[0]), int(m_gold.center[1]), f"领取(统一模板 {m_gold.score:.2f})"
 
         items = self._ocr(img, roi=roi_btn)
         for it in items:
@@ -866,32 +1034,37 @@ class MxzDailyRunner:
                 bx, by = int(it.center_x), int(it.center_y)
                 if self._btn_is_enabled_color(img, bx, by):
                     return bx, by, f"{it.text}(OCR)"
-
-        m_gold = self._find_tpl(img, "领取按钮_金色.png", threshold=0.88, roi=roi_btn)
-        if m_gold is not None and self._btn_is_enabled_color(img, int(m_gold.center[0]), int(m_gold.center[1])):
-            return int(m_gold.center[0]), int(m_gold.center[1]), f"领取(金模板 {m_gold.score:.2f})"
         return None
 
     def _claim_reward_popup(self, hwnd, dry_run: bool) -> int:
-        """在挂机收益弹窗里点击「一键收取 / 领取」（蓝/金启用按钮皆可，变灰或弹出恭喜获得立即停止重找）。"""
+        """在挂机收益弹窗里点击「领取 / 一键收取」。
+
+        关键鲁棒性：面板弹出动画初期按钮可能暂未渲染或仍在淡入，没读到按钮绝不立刻放弃关窗——
+        首击前重试最多约 2.8s；成功点击后按钮变灰/消失或弹出「恭喜获得」即停止重找。
+        """
         clicks = 0
-        for _attempt in range(3):
+        no_btn_streak = 0
+        for _attempt in range(14):
             self._check_stop()
             img, cr = self._grab(hwnd)
-            if self._is_reward_overlay(img, cr):
+            if self._is_reward_overlay(img, cr) and (clicks > 0 or self._find_tpl(img, "恭喜获得标题.png", threshold=0.80, roi=self._scale_roi((620, 125, 490, 130), cr)) is not None):
                 break
             btn = self._find_claimable_btn(img, cr)
             if btn is None:
-                break
+                no_btn_streak += 1
+                if clicks > 0 and no_btn_streak >= 2:
+                    break
+                if clicks == 0 and no_btn_streak >= 7:
+                    self.log("WARN", "收益面板打开约 3s 后仍无可点领取按钮（可能本次收益为 0 或已领过），交由关窗处理")
+                    break
+                if not self._reward_popup_open(img, cr) and no_btn_streak >= 3:
+                    break
+                self._sleep(0.35, dry_run=dry_run, scale=False)
+                continue
+            no_btn_streak = 0
             bx, by, label = btn
-            self._click(bx, by, cr, hwnd, dry_run, label)
+            self._click_fast(bx, by, cr, hwnd, dry_run, label, post_sleep=0.25)
             clicks += 1
-            # 条件轮询：一旦按钮变灰/消失或弹出恭喜获得窗就立刻下一步，不固定死等 0.9s
-            self._poll_until(
-                hwnd,
-                lambda im, c: self._is_reward_overlay(im, c) or self._find_claimable_btn(im, c) is None,
-                timeout=1.2, dry_run=dry_run, interval=0.2,
-            )
         return clicks
 
     def step2_collect_red_bags(self, hwnd, dry_run: bool) -> None:
@@ -938,40 +1111,41 @@ class MxzDailyRunner:
                 max(int(ry_ref - 25 * sy), min(int(ry_ref + 25 * sy), int(py))))
 
     def _process_portal_bag(self, hwnd, dry_run: bool, title: str, aliases, portal_tpl: str, ref_label_xy, ref_portal_xy) -> tuple[int, bool]:
+        """处理单个固定传送门上方红袋：每轮任务每处【最多点击袋子图标 1 次】，绝不重复回头。
+
+        用户实机确认：点击红袋领取收益后，上方的红色袋子图标【不一定会消失】！
+        因此严禁用「袋子图标还在不在」来判断是否已领过；三个固定位置（邪域、魔念深渊、星墟古地）
+        由 step2_collect_red_bags 顺序各访问 1 次，访问过即永不回头，保证单次运行红袋点击次数严格 ≤ 3。
+        """
         img, cr = self._grab(hwnd)
         px, py = self._locate_portal_for_bag(img, cr, title, aliases, portal_tpl, ref_label_xy, ref_portal_xy)
         bag_pt = self._detect_red_bag_above(img, cr, px, py, title)
         if bag_pt is None:
-            self.log("INFO", f"「{title}」上方未识别到红色袋子（挂机时间不足或已领取），跳过")
-            self._sleep(0.15, dry_run=dry_run)
+            self.log("INFO", f"「{title}」上方未识别到红色袋子，跳过该处（不再重试）")
+            self._sleep(0.1, dry_run=dry_run)
             return 0, False
 
-        total_clicks = 0
-        for attempt in range(1, 4):
-            self._check_stop()
-            bx, by = bag_pt
-            self.log("INFO", f"「{title}」上方识别到红色袋子（中心 {bx}, {by}，第 {attempt} 次尝试），点击袋子领取收益")
-            self._click(bx, by, cr, hwnd, dry_run, f"{title}上方红袋子")
-            opened = self._poll_until(hwnd, self._reward_popup_open, timeout=2.6, dry_run=dry_run, interval=0.25)
-            if opened:
-                claimed = self._claim_reward_popup(hwnd, dry_run)
-                self._close_reward_popup(hwnd, dry_run)
-                return max(claimed, 1), True
-            if dry_run:
-                break
-            # 点击被吞/落点略偏：重新抓图定位红袋再试（最多 3 次，绝不死循环）
-            self.log("WARN", f"「{title}」点击红袋后未弹出收益窗口，重新定位袋子补点（{attempt}/3）")
-            im_r, cr_r = self._grab(hwnd)
-            px_r, py_r = self._locate_portal_for_bag(im_r, cr_r, title, aliases, portal_tpl, ref_label_xy, ref_portal_xy)
-            bag_again = self._detect_red_bag_above(im_r, cr_r, px_r, py_r, title)
-            if bag_again is None:
-                break
-            bag_pt = bag_again
-            cr = cr_r
+        bx, by = bag_pt
+        self.log("INFO", f"「{title}」上方识别到红色袋子（中心 {bx}, {by}），本次仅点击 1 次领取收益")
+        self._click(bx, by, cr, hwnd, dry_run, f"{title}上方红袋子（本轮唯一点击）")
+        opened = self._poll_until(hwnd, self._reward_popup_open, timeout=2.8, dry_run=dry_run, interval=0.25)
+        if opened:
+            claimed = self._claim_reward_popup(hwnd, dry_run)
+            self._close_reward_popup(hwnd, dry_run)
+            self.ensure_mxz_main(hwnd, dry_run, attempts=2)
+            self.log("INFO", f"「{title}」红袋处理完毕（面板领取点击 {claimed} 次），不再检查袋子图标是否消失，继续下一处")
+            return max(claimed, 1), True
 
-        self.log("WARN", f"「{title}」红袋多次点击后仍未打开领取窗口，本次放弃该袋继续下一处")
-        self.ensure_mxz_main(hwnd, dry_run, attempts=2)
-        return total_clicks, True
+        # 若弹出的直接是「恭喜获得」奖励窗而非详情面板，也顺手关干净再回主页
+        im_o, cr_o = self._grab(hwnd)
+        if self._is_reward_overlay(im_o, cr_o):
+            self.close_reward_window_fast(hwnd, dry_run, context=f"{title}红袋直接弹出奖励窗")
+            self.ensure_mxz_main(hwnd, dry_run, attempts=2)
+            self.log("SUCCESS", f"「{title}」红袋点击后直接弹出奖励窗并已关闭领取，继续下一处")
+            return 1, True
+
+        self.log("WARN", f"「{title}」点击红袋后未弹出收益窗口，按单次上限不再补点该袋子，直接继续下一处（保证三处总点击 ≤3）")
+        return 0, True
 
     # ---------- 第 3 步：底部黄圆图标（底蕴、储物袋，不动修炼） ----------
     def step3_collect_yellow_rewards(self, hwnd, dry_run: bool) -> None:
@@ -1054,15 +1228,15 @@ class MxzDailyRunner:
         return False
 
     def _find_rapid_icon(self, img, cr):
-        """定位大千古界「快速探索」圆形图标（优先用户新模板 大千古界快速探索.png，兼容旧模板）。"""
-        roi = self._scale_roi((880, 680, 310, 210), cr)
-        m_new = self._find_tpl(img, "大千古界快速探索.png", threshold=0.80, roi=roi)
-        if m_new is not None:
-            # 该模板下方含「快速探索」文字，圆形图标中心位于模板左上偏下约 (0.34w, 0.26h) 处（实机对应 (1033,783)）
-            return (m_new.x + int(round(m_new.w * 0.34)), m_new.y + int(round(m_new.h * 0.26)))
-        m_old = self._find_tpl(img, "快速探索图标_大千古界.png", threshold=0.78, roi=roi)
-        if m_old is not None:
-            return m_old.center
+        """定位大千古界「快速探索」圆形图标：匹配用户新裁的 `大千古界-快速探索图标.png`（图标+文字一体，88×102）。
+
+        实测该模板在主页匹配分 1.0（左上角 (1006,757)），圆形图标圆心在模板左上角向右 0.403w、向下 0.417h 处，
+        即主页参考坐标 (1041, 800)（已用像素圆心标注图核对正中心，避开下方「3/3快速探索」文字）。
+        """
+        roi = self._scale_roi((900, 680, 350, 260), cr)
+        m = self._find_tpl(img, "大千古界-快速探索图标.png", threshold=0.80, roi=roi)
+        if m is not None:
+            return (int(round(m.x + m.w * 0.403)), int(round(m.y + m.h * 0.417)))
         return None
 
     def _is_daqian_home(self, img, cr) -> bool:
@@ -1087,12 +1261,29 @@ class MxzDailyRunner:
         its1 = self._ocr(img, roi=self._scale_roi((620, 130, 480, 110), cr))
         return self._has_text(its1, "恭喜") or self._has_text(its1, "获得奖励")
 
-    def close_reward_window_fast(self, hwnd, dry_run: bool, context: str = "", max_rounds: int = 5) -> bool:
+    def close_reward_window_fast(self, hwnd, dry_run: bool, context: str = "", max_rounds: int = 6, wait_appear: float = 0.0) -> bool:
+        # 关窗过程自身的点击屏蔽全局弹窗防护，防止奖励窗被提前关掉后在底层页面上多点返回位
+        prev = self._popup_guard_busy
+        self._popup_guard_busy = True
+        try:
+            return self._close_reward_window_fast_impl(hwnd, dry_run, context=context, max_rounds=max_rounds, wait_appear=wait_appear)
+        finally:
+            self._popup_guard_busy = prev
+
+    def _close_reward_window_fast_impl(self, hwnd, dry_run: bool, context: str = "", max_rounds: int = 6, wait_appear: float = 0.0) -> bool:
         """快速关闭逐条罗列的奖励弹窗：第一次点空白把奖励列表刷完，第二次点空白真正关闭。
 
-        - 每次点击前都确认奖励弹窗仍开着，点完用毫秒级模板轮询，一消失立刻返回；
-        - 同时兼容下面压着的收益详情窗（先关掉详情窗再处理恭喜获得）。
+        - 点击位置统一在左下角返回图标所在位置 `(640,922)`（点的是左下空白返回位，绝不碰右侧按钮/勾选框）；
+        - `wait_appear>0` 用于刚点完结算按钮的时刻：奖励窗淡入初期文字半透明会漏检，给最长 wait_appear 秒等它真正出现，绝不因首帧没检到就直接放行；
+        - 每次认为已关闭时再隔 0.15s 复查一次（overlay 与详情窗都没了才算真关闭），绝不带着未关奖励窗去点下一次功能图标。
         """
+        t_start = time.monotonic()
+        appeared = False
+
+        def _really_closed() -> bool:
+            im_c, cr_c = self._grab(hwnd)
+            return not self._is_reward_overlay(im_c, cr_c) and not self._reward_popup_open(im_c, cr_c)
+
         for _ in range(max_rounds):
             self._check_stop()
             img, cr = self._grab(hwnd)
@@ -1100,18 +1291,24 @@ class MxzDailyRunner:
             has_overlay = self._is_reward_overlay(img, cr)
             has_detail = self._reward_popup_open(img, cr)
             if not has_overlay and not has_detail:
+                if not appeared and wait_appear > 0 and (time.monotonic() - t_start) < wait_appear:
+                    self._sleep(0.15, dry_run=dry_run, scale=False)
+                    continue
                 return True
+            appeared = True
 
             if has_detail and not has_overlay:
-                self._click_fast(640 * sx, 922 * sy, cr, hwnd, dry_run, f"{context}：关闭收益详情窗", post_sleep=0.10)
-                # 详情窗关闭后若上层露出「恭喜获得」奖励窗，立即跳出进入奖励窗处理，不空等详情窗条件
-                self._poll_until(hwnd, lambda im, c: not self._reward_popup_open(im, c) or self._is_reward_overlay(im, c), timeout=1.0, dry_run=dry_run, interval=0.14)
+                self._click_fast(640 * sx, 922 * sy, cr, hwnd, dry_run, f"{context}：关闭收益详情窗(左下返回位)", post_sleep=0.10)
+                self._poll_until(hwnd, lambda im, c: not self._reward_popup_open(im, c) or self._is_reward_overlay(im, c), timeout=1.0, dry_run=dry_run, interval=0.12)
                 continue
 
             # 第 1 击：刷完/展开全部奖励列表（有些单页窗这一击也会直接关闭）
-            self._click_fast(640 * sx, 922 * sy, cr, hwnd, dry_run, f"{context}：第 1 次点空白（刷完奖励列表）", post_sleep=0.12)
+            self._click_fast(640 * sx, 922 * sy, cr, hwnd, dry_run, f"{context}：第 1 次点左下返回位空白（刷完奖励列表）", post_sleep=0.12)
             if self._poll_until(hwnd, lambda im, c: not self._is_reward_overlay(im, c), timeout=0.4, dry_run=dry_run, interval=0.12):
-                return True
+                self._sleep(0.15, dry_run=dry_run, scale=False)
+                if _really_closed():
+                    return True
+                continue
 
             # 第 2 击：真正关闭奖励窗
             self._check_stop()
@@ -1119,21 +1316,41 @@ class MxzDailyRunner:
             if not self._is_reward_overlay(im2, cr2):
                 continue
             sx2, sy2 = self._sx_sy(cr2)
-            self._click_fast(640 * sx2, 922 * sy2, cr2, hwnd, dry_run, f"{context}：第 2 次点空白（正式关闭奖励窗）", post_sleep=0.10)
+            self._click_fast(640 * sx2, 922 * sy2, cr2, hwnd, dry_run, f"{context}：第 2 次点左下返回位空白（正式关闭奖励窗）", post_sleep=0.10)
             if self._poll_until(hwnd, lambda im, c: not self._is_reward_overlay(im, c), timeout=1.2, dry_run=dry_run, interval=0.14):
-                return True
+                self._sleep(0.15, dry_run=dry_run, scale=False)
+                if _really_closed():
+                    return True
 
         im_end, cr_end = self._grab(hwnd)
-        ok = not self._is_reward_overlay(im_end, cr_end)
+        ok = not self._is_reward_overlay(im_end, cr_end) and not self._reward_popup_open(im_end, cr_end)
         if not ok:
             self.log("WARN", f"{context}：奖励窗多轮后仍未关闭（已设上限防误点，交由后续回主页恢复）")
         return ok
 
     def _read_rapid_left(self, img, cr) -> int | None:
-        items = self._ocr(img, roi=self._scale_roi((880, 795, 330, 110), cr))
-        joined = _compact("".join(getattr(x, "text", "") for x in items))
-        m = re.search(r"(\d)\s*/\s*3", joined)
-        return int(m.group(1)) if m else None
+        """读取「快速探索」标签上的 `剩余/上限` 数字（如 3/3快速探索、2/5快速探索），兼容任意分母。
+
+        只解析包含「快速探索」（或紧邻快速探索图标正下方 x≈1033 且自带 `数字/数字`）的那一条 OCR 文本，
+        绝不把 ROI 内左侧无关计时器数字（如实测会混入的 `：93`）拼进来导致读成 `93/3`。
+        """
+        items = self._ocr(img, roi=self._scale_roi((900, 805, 310, 105), cr))
+        sx, _ = self._sx_sy(cr)
+        # 优先：同一 OCR 条目中既有 快速探索 又有 x/y 数字
+        for it in items:
+            t = _compact(getattr(it, "text", ""))
+            if "快速探索" in t or "速探索" in t:
+                m = re.search(r"(\d+)\s*/\s*(\d+)", t)
+                if m:
+                    return int(m.group(1))
+        # 次优：圆心正下方 x 在 990~1075 之间且带斜杠的数字串
+        for it in items:
+            t = _compact(getattr(it, "text", ""))
+            if abs(it.center_x - 1033 * sx) <= 45 * sx:
+                m = re.search(r"(\d+)\s*/\s*(\d+)", t)
+                if m:
+                    return int(m.group(1))
+        return None
 
     def _ensure_daqian_home(self, hwnd, dry_run: bool) -> bool:
         for _ in range(3):
@@ -1150,10 +1367,13 @@ class MxzDailyRunner:
             img_m, cr_m = self._grab(hwnd)
             if self._is_mxz_main_scene(img_m, cr_m):
                 break
-            m_cfm = self._find_tpl(img_m, "确认按钮_金色.png", threshold=0.85, roi=self._scale_roi((780, 540, 380, 180), cr_m))
+            if self._dismiss_modal_confirm_if_open(hwnd, img_m, cr_m, dry_run, "点「取消」关闭残留模态确认框"):
+                self._sleep(0.3, dry_run=dry_run)
+                continue
+            m_cfm = self._find_dialog_confirm_btn(img_m, cr_m)
             if m_cfm is not None:
-                self._click_blank_close(cr_m, hwnd, dry_run, "关闭残留确认弹窗（左下返回图标）")
-                self._sleep(0.7, dry_run=dry_run)
+                self._dismiss_modal_confirm_if_open(hwnd, img_m, cr_m, dry_run, "点「取消」关闭确认框")
+                self._sleep(0.3, dry_run=dry_run)
                 continue
             self._click_blank_close(cr_m, hwnd, dry_run, "点击左下返回图标位清理残留弹窗")
             self._sleep(0.7, dry_run=dry_run)
@@ -1198,7 +1418,7 @@ class MxzDailyRunner:
         if left0 == 0:
             self.log("INFO", "识别到快速探索剩余次数为 0/3，跳过快速探索")
             return
-        target = min(3, left0) if left0 is not None else 3
+        target = max(0, min(12, int(left0))) if left0 is not None else 3
         self.log("INFO", f"当前快速探索目标完成次数：{target} 次（识别剩余 {left0 if left0 is not None else '未知'} 次）")
         done_rapid = 0
         fails_no_confirm = 0
@@ -1237,10 +1457,12 @@ class MxzDailyRunner:
 
         rapid_pt = self._find_rapid_icon(img0, cr0)
         if rapid_pt is not None:
-            self._click(rapid_pt[0], rapid_pt[1], cr0, hwnd, dry_run, f"快速探索图标(第 {i} 次有效执行尝试)")
+            self._click(rapid_pt[0], rapid_pt[1], cr0, hwnd, dry_run, f"快速探索圆形图标(第 {i} 次有效执行尝试)")
         else:
-            self._click_ref(1033, 783, cr0, hwnd, dry_run, f"快速探索图标(参考坐标，第 {i} 次)")
-        self._sleep(0.8, dry_run=dry_run)
+            self._click_ref(1041, 800, cr0, hwnd, dry_run, f"快速探索圆形图标(参考圆心，第 {i} 次)")
+        # 立即把鼠标移离快速探索图标，避免悬停发光导致后续模板匹配掉分
+        self._park_mouse(cr0, hwnd, (640, 450))
+        self._sleep(0.6, dry_run=dry_run)
 
         clicked_confirm = False
         blocked_by_overlay = False
@@ -1249,34 +1471,28 @@ class MxzDailyRunner:
             self._check_stop()
             img_c, cr_c = self._grab(hwnd)
             if self._is_reward_overlay(img_c, cr_c):
-                self._click_blank_close(cr_c, hwnd, dry_run, "关闭残留结算窗后再重试快速探索")
-                self._sleep(0.7, dry_run=dry_run)
+                self._click_blank_close(cr_c, hwnd, dry_run, "点左下返回位关闭残留结算窗后再重试快速探索")
+                self._sleep(0.4, dry_run=dry_run)
                 blocked_by_overlay = True
                 break
 
-            c_items = self._ocr(img_c, roi=self._scale_roi((700, 530, 330, 90), cr_c))
+            c_items = self._ocr(img_c, roi=self._scale_roi((680, 520, 350, 90), cr_c))
             all_ctxt = "".join(_compact(getattr(x, "text", "")) for x in c_items)
-            if re.search(r"剩余次数[:：]?0/3", all_ctxt):
-                self.log("INFO", "确认弹窗显示今日剩余次数为 0，结束快速探索")
-                self._click_blank_close(cr_c, hwnd, dry_run, "关闭弹窗（左下返回图标）")
+            if re.search(r"(?:剩余次数|次数)[:：]?0\s*/\s*\d+", all_ctxt):
+                self.log("INFO", "确认弹窗显示今日快速探索剩余次数为 0，结束快速探索")
+                if not self._dismiss_modal_confirm_if_open(hwnd, img_c, cr_c, dry_run, "点确认框「取消」按钮关闭 0 次提示"):
+                    self._click_ref(742, 622, cr_c, hwnd, dry_run, "点确认框「取消」参考坐标关闭 0 次提示")
                 blocked_by_overlay = True
                 break
 
-            m_cfm = self._find_tpl(img_c, "确认按钮_金色.png", threshold=0.88, roi=self._scale_roi((780, 540, 380, 180), cr_c))
+            m_cfm = self._find_dialog_confirm_btn(img_c, cr_c)
             if m_cfm is not None:
                 self._click(m_cfm.center[0], m_cfm.center[1], cr_c, hwnd, dry_run, f"快速探索「确认」按钮(第 {i} 次)")
                 clicked_confirm = True
                 break
-            ocr_items = self._ocr(img_c, roi=self._scale_roi((600, 540, 540, 200), cr_c))
-            for oit in ocr_items:
-                t = _compact(getattr(oit, "text", ""))
-                if t == "确认" or (t.endswith("确认") and "取消" not in t and len(t) <= 3):
-                    self._click(oit.center_x, oit.center_y, cr_c, hwnd, dry_run, f"「确认」按钮(OCR，第 {i} 次)")
-                    clicked_confirm = True
-                    break
-            if clicked_confirm or time.monotonic() >= deadline:
+            if time.monotonic() >= deadline:
                 break
-            self._sleep(0.3, dry_run=dry_run)
+            self._sleep(0.25, dry_run=dry_run)
 
         if not clicked_confirm:
             if blocked_by_overlay:
@@ -1285,15 +1501,22 @@ class MxzDailyRunner:
             if fails_no_confirm >= 2:
                 self.log("INFO", "连续未弹出快速探索确认窗口（今日次数已用完或无快速探索道具），正常结束快速探索")
                 return "break", done_rapid, fails_no_confirm
-            self.log("WARN", "未识别到快速探索确认弹窗，点左下返回图标位清理后重试一次")
+            self.log("WARN", "未识别到快速探索确认弹窗，清理可能的残留弹窗后重试一次")
             img_f, cr_f = self._grab(hwnd)
-            self._click_blank_close(cr_f, hwnd, dry_run, "清理未识别弹窗（左下返回图标）")
+            if not self._dismiss_modal_confirm_if_open(hwnd, img_f, cr_f, dry_run, "点「取消」关闭未响应确认框"):
+                self._click_blank_close(cr_f, hwnd, dry_run, "点左下返回位清理未识别弹窗")
             return "continue", done_rapid, fails_no_confirm
 
         fails_no_confirm = 0
-        # 奖励窗标题一出立刻处理（间隔缩短到 0.15s），并用二连击「刷完列表→正式关闭」快速关窗
-        self._poll_until(hwnd, self._is_reward_overlay, timeout=4.5, dry_run=dry_run, interval=0.15)
-        self.close_reward_window_fast(hwnd, dry_run, context=f"第 {i} 次快速探索结算")
+        # 奖励窗可能淡入半秒左右，传 wait_appear 等它真正出现；二连击关窗必须确认已回到大千古界主页再继续下一次
+        if self._last_cr is not None:
+            self._park_mouse(self._last_cr, hwnd, (640, 460))
+        self.close_reward_window_fast(hwnd, dry_run, context=f"第 {i} 次快速探索结算", wait_appear=3.0)
+        im_chk, cr_chk = self._grab(hwnd)
+        if not self._is_daqian_home(im_chk, cr_chk):
+            self._ensure_daqian_home(hwnd, dry_run)
+        im_chk2, cr_chk2 = self._grab(hwnd)
+        self._park_mouse(cr_chk2, hwnd, (640, 460))
 
         im_after, cr_after = self._grab(hwnd)
         after_left = self._read_rapid_left(im_after, cr_after)
@@ -1547,20 +1770,7 @@ class DongfuDailyRunner(MxzDailyRunner):
     def __init__(self, executor, template_dir=None, ocr_fn=None) -> None:
         super().__init__(executor, template_dir=template_dir or DF_TEMPLATE_DIR, ocr_fn=ocr_fn)
 
-    def _tpl(self, fname: str) -> np.ndarray | None:
-        """优先在洞府识别模板目录找；共用模板（如确认按钮、返回箭头、灭星舟底栏）自动回退到灭星舟目录。"""
-        if fname in self._tpl_cache:
-            return self._tpl_cache[fname]
-        p = self.template_dir / fname
-        if not p.exists() and (MXZ_TEMPLATE_DIR / fname).exists():
-            p = MXZ_TEMPLATE_DIR / fname
-        if not p.exists():
-            self.log("WARN", f"识别模板缺失：{fname}（将尝试 OCR 兜底）")
-            self._tpl_cache[fname] = None
-            return None
-        arr = imread_unicode(p)
-        self._tpl_cache[fname] = arr
-        return arr
+    # _tpl 统一使用 MxzDailyRunner 的多目录查找（自动兼容灭星舟目录、洞府目录与 templates 根目录通用模板）
 
     # ---------- 轻量状态识别（小 ROI OCR，单次约 0.03~0.06s） ----------
     def _ocr_text_in(self, img, cr, ref_roi: tuple[int, int, int, int]) -> str:
@@ -1569,6 +1779,32 @@ class DongfuDailyRunner(MxzDailyRunner):
 
     def _yunwei_home_open(self, img, cr) -> bool:
         return "云尾助手" in self._ocr_text_in(img, cr, (590, 95, 400, 70))
+
+    def _yunwei_has_done_badge(self, img, cr, mod: str, ref_y: int) -> bool:
+        """识别云尾主页指定模块右侧是否有「执行完成」小人图标（表示上次跑完未查看结果，内部会出现「再次炼丹/再次炼器/再次执行」）。
+
+        实测炼丹卡片底色比炼器深，同一「执行完成」模板在炼丹卡上仅 0.916 分（炼器 1.00，执行中约 0.879），
+        单靠 0.93 阈值会把炼丹「执行完成」漏成 False。改为两级判定：
+        1. 先用 0.85 低阈值匹配小人图标定位候选徽章；没有小人图标直接 False（零额外 OCR）；
+        2. 模板分 ≥0.93 直接判定完成；0.85~0.93 之间再对徽章底部文字条做一次小 ROI OCR，
+           读到「执行完成」判 True，读到「执行中」判 False，双保险不误判。
+        客户区图标圆心约为 x=1029, y=ref_y+14。
+        """
+        cy_ref = ref_y + 14
+        roi_icon = self._scale_roi((1029 - 75, cy_ref - 54, 150, 108), cr)
+        m = self._find_tpl(img, "炼丹炼器助手板块-执行完成小人图标.png", threshold=0.85, roi=roi_icon)
+        if m is None:
+            return False
+        if m.score >= 0.93:
+            self.log("INFO", f"「{mod}」右侧识别到「执行完成」小人图标（模板分 {m.score:.2f}），进入后将点击「再次执行/再次炼丹/再次炼器」")
+            return True
+        label_txt = self._ocr_text_in(img, cr, (965, ref_y + 32, 130, 34))
+        if "执行完成" in label_txt:
+            self.log("INFO", f"「{mod}」右侧识别到「执行完成」徽章（模板分 {m.score:.2f} + OCR「{label_txt}」），进入后将点击「再次执行/再次炼丹/再次炼器」")
+            return True
+        if "执行中" in label_txt:
+            self.log("INFO", f"「{mod}」右侧徽章为「执行中」（模板分 {m.score:.2f}），不当作执行完成处理")
+        return False
 
     def _current_yunwei_module(self, img, cr) -> str | None:
         """当前位于哪个云尾子助手模块页（不在模块页返回 None）。"""
@@ -1585,10 +1821,22 @@ class DongfuDailyRunner(MxzDailyRunner):
         )
 
     def _btn_state(self, img, cr) -> tuple[str, str, tuple[int, int]]:
-        """判断底部按钮状态：ready=执行计划可点 / running=中止计划执行中 / done=再次购买或再次炼丹已完成 / unknown。"""
-        btn_txt = self._ocr_text_in(img, cr, (770, 775, 190, 105))
+        """判断底部按钮状态：ready=执行计划 / running=中止计划执行中 / reexec=再次执行 / done=再次购买等已完成 / unknown。"""
+        items = self._ocr(img, roi=self._scale_roi((740, 775, 250, 115), cr))
+        btn_txt = "".join(_compact(getattr(x, "text", "")) for x in items)
         pm = self._plan_match(img, cr, 0.92)
-        center = pm.center if pm is not None else self._ref_to_client(861, 853, cr)
+        btn_it = next(
+            (x for x in items if any(k in _compact(getattr(x, "text", "")) for k in ("执行计划", "再次", "中止", "执行完成"))),
+            None,
+        )
+        if btn_it is not None:
+            center = (int(btn_it.center_x), int(btn_it.center_y))
+        elif pm is not None:
+            center = pm.center
+        else:
+            center = self._ref_to_client(861, 850, cr)
+        if "再次执行" in btn_txt:
+            return "reexec", btn_txt, center
         if any(k in btn_txt for k in ("再次购买", "再次炼丹", "再次炼器", "执行完成")):
             return "done", btn_txt, center
         if "中止计划" in btn_txt:
@@ -1601,14 +1849,11 @@ class DongfuDailyRunner(MxzDailyRunner):
             roi=self._scale_roi((760, 775, 205, 120), cr),
         )
         if pm_low is not None and pm_low.score < 0.70:
-            return "done", btn_txt or "再次执行", pm_low.center
+            return "done", btn_txt or "", pm_low.center
         return "unknown", btn_txt, center
 
     def _find_confirm_btn(self, img, cr):
-        return self._find_tpl(
-            img, "确认按钮_金色.png", threshold=0.88,
-            roi=self._scale_roi((880, 500, 230, 120), cr),
-        )
+        return self._find_dialog_confirm_btn(img, cr)
 
     def _is_confirm_open(self, img, cr) -> bool:
         if self._find_confirm_btn(img, cr) is not None:
@@ -1637,7 +1882,7 @@ class DongfuDailyRunner(MxzDailyRunner):
                 self._click_blank_close(cr, hwnd, dry_run, "点击左下返回图标退出云尾助手界面")
                 self._sleep(0.8, dry_run=dry_run)
                 continue
-            m_back = self._find_tpl(img, "返回箭头_大千古界.png", threshold=0.78, roi=self._scale_roi((560, 860, 200, 110), cr))
+            m_back = self._back_arrow_match(img, cr)
             if m_back is not None:
                 self._click(m_back.center[0], m_back.center[1], cr, hwnd, dry_run, "左下角「返回」箭头退出子页面")
                 self._sleep(0.8, dry_run=dry_run)
@@ -1715,21 +1960,43 @@ class DongfuDailyRunner(MxzDailyRunner):
             self._back_to_yunwei_home(hwnd, dry_run)
         return False
 
-    def _run_module_start(self, hwnd, dry_run: bool, mod: str) -> str:
-        """点击「执行计划」并在提示框点金色「确定」；绝不点左侧蓝色取消或「再次购买/再次炼丹」重复消耗。"""
+    def _run_module_start(self, hwnd, dry_run: bool, mod: str, force_reexec: bool = False) -> str:
+        """点击「执行计划」（或云尾卡片为「执行完成」时的「再次执行」）并在提示框点金色「确定」。
+
+        坊市/商人的「再次购买」绝不点击（防重复消耗灵石）；炼丹/炼器的「再次执行」在上一轮执行完成未查看结果时按用户规则直接点击重跑。
+        """
         img, cr = self._grab(hwnd)
         st, btxt, bcenter = self._btn_state(img, cr)
+        want_reexec = force_reexec or mod in ("炼丹助手", "炼器助手")
         if st == "done":
-            self.log("INFO", f"「{mod}」按钮当前为「{btxt}」，今日计划已执行过，不重复点击再次购买/炼丹，跳过")
+            if force_reexec and mod in ("炼丹助手", "炼器助手") and ("再次" in btxt or not btxt):
+                # 「再次炼丹/再次炼器/再次执行」或徽章已确认完成但按钮 OCR 偶发漏字时，均重跑该计划（绝不用于坊市/商人）
+                label_b = btxt or "再次执行"
+                self.log("INFO", f"「{mod}」按钮为「{label_b}」（上次炼制已完成未查看结果），点击该按钮重新执行计划")
+                st = "reexec"
+                if not btxt:
+                    btxt = "再次炼丹" if mod == "炼丹助手" else "再次炼器"
+            else:
+                self.log("INFO", f"「{mod}」按钮当前为「{btxt}」，今日计划已执行过，不重复点击再次购买，跳过")
+                return "already_done"
+        if st == "reexec" and not want_reexec:
+            self.log("INFO", f"「{mod}」按钮当前为「{btxt}」，非炼丹炼器助手不自动点再次执行，跳过")
             return "already_done"
         if st == "running":
             self.log("INFO", f"「{mod}」当前已在执行中（按钮「{btxt}」），接续处理")
             return "running"
-        if st != "ready":
-            self.log("WARN", f"「{mod}」未明确识别到「执行计划」按钮（按钮区识别文字：{btxt or '空'}），为避免误点跳过")
-            return "not_found"
+        if st != "ready" and st != "reexec":
+            if force_reexec and mod in ("炼丹助手", "炼器助手") and "购买" not in btxt:
+                # 已确认主页「执行完成」徽章且身处炼丹/炼器模块页，底部金钮必为再次炼丹/炼器或执行计划，OCR 残缺时按中心坐标点击
+                self.log("WARN", f"「{mod}」按钮文字 OCR 不完整（识别为「{btxt or '空'}」），依据「执行完成」徽章按金钮位置点击重跑")
+                st = "reexec"
+                btxt = btxt or "再次执行"
+            else:
+                self.log("WARN", f"「{mod}」未明确识别到「执行计划/再次执行」按钮（按钮区识别文字：{btxt or '空'}），为避免误点跳过")
+                return "not_found"
 
-        self._click(bcenter[0], bcenter[1], cr, hwnd, dry_run, f"{mod}「执行计划」金色按钮")
+        click_label = btxt if st == "reexec" else "执行计划"
+        self._click(bcenter[0], bcenter[1], cr, hwnd, dry_run, f"{mod}「{click_label}」金色按钮")
         self._poll_until(
             hwnd,
             lambda im, c: self._is_confirm_open(im, c) or self._is_unclaimed_block_dialog(im, c),
@@ -1747,6 +2014,10 @@ class DongfuDailyRunner(MxzDailyRunner):
             if st2 == "running":
                 self.log("INFO", f"「{mod}」未弹确认框但已直接开始执行")
                 return "running"
+            if self._is_reward_overlay(img2, cr2):
+                self.log("INFO", f"「{mod}」点击「{click_label}」后直接弹出结算奖励窗，快速关闭并视为已处理")
+                self.close_reward_window_fast(hwnd, dry_run, context=f"{mod}再次执行结算窗")
+                return "started"
             if st2 == "done":
                 return "already_done"
             self.log("WARN", f"「{mod}」点击执行计划后未出现确认窗口（当前按钮：{btxt2 or '未知'}）")
@@ -1839,8 +2110,8 @@ class DongfuDailyRunner(MxzDailyRunner):
     def _find_furnace_claim_btn(self, img, cr) -> tuple[int, int] | None:
         """在炼丹/炼器页找真正可点的「领取」按钮：模板或 OCR 精确标签 + 非灰按钮颜色校验（绝不碰获取材料/炼制）。"""
         roi = self._scale_roi((700, 540, 410, 350), cr)  # x 700..1110，避开左下 x=640 的返回箭头
-        pm = self._find_tpl(img, "领取按钮_金色.png", threshold=0.90, roi=roi)
-        if pm is not None:
+        pm = self._find_tpl(img, "领取按钮.png", threshold=0.80, roi=roi)
+        if pm is not None and self._btn_is_enabled_color(img, int(pm.center[0]), int(pm.center[1])):
             return int(pm.center[0]), int(pm.center[1])
         items = self._ocr(img, roi=roi)
         for it in items:
@@ -1953,12 +2224,16 @@ class DongfuDailyRunner(MxzDailyRunner):
 
         for mod, ref_y, need_wait in self.MODULES:
             self._check_stop()
+            # 进入模块前先在云尾主页检查该板块右侧是否有「执行完成」小人图标
+            self._ensure_yunwei_home(hwnd, dry_run)
+            im_home, cr_home = self._grab(hwnd)
+            has_done_badge = self._yunwei_has_done_badge(im_home, cr_home, mod, ref_y)
             entered = self._run_timed(f"进入{mod}", self._enter_module, hwnd, dry_run, mod, ref_y)
             if not entered:
                 self.log("WARN", f"未能进入「{mod}」，跳过该模块继续下一个")
                 self._run_timed(f"返回云尾主页（{mod}跳过）", self._back_to_yunwei_home, hwnd, dry_run)
                 continue
-            outcome = self._run_timed(f"{mod}：执行计划并确定", self._run_module_start, hwnd, dry_run, mod)
+            outcome = self._run_timed(f"{mod}：执行计划并确定", self._run_module_start, hwnd, dry_run, mod, has_done_badge)
             if outcome == "blocked_unclaimed":
                 # 兜底自愈：回洞府领取丹炉/炼器炉成品后重新打开云尾重试一次（只重试一次，绝不死循环）
                 self.log("WARN", f"「{mod}」被未领取成品奖励拦截，自动回洞府补领成品后重试一次…")
@@ -1968,7 +2243,7 @@ class DongfuDailyRunner(MxzDailyRunner):
                 if self._run_timed("恢复：重新打开云尾助手", self.step1_open_yunwei, hwnd, dry_run) and self._run_timed(
                     f"恢复：重新进入{mod}", self._enter_module, hwnd, dry_run, mod, ref_y
                 ):
-                    outcome = self._run_timed(f"{mod}：补领成品后重试执行计划", self._run_module_start, hwnd, dry_run, mod)
+                    outcome = self._run_timed(f"{mod}：补领成品后重试执行计划", self._run_module_start, hwnd, dry_run, mod, has_done_badge)
                     self.log("INFO" if outcome in ("started", "running", "already_done") else "WARN", f"「{mod}」恢复重试结果：{outcome}")
             if outcome in ("started", "running"):
                 if need_wait:
@@ -2443,7 +2718,7 @@ class HunfanRunner(DongtianRunner):
             if self._is_dongfu_main(img, cr):
                 break
             if self._in_hf_home(img, cr):
-                mb = self._find_tpl(img, "返回箭头_大千古界.png", threshold=0.75, roi=self._scale_roi((0, 860, 140, 110), cr))
+                mb = self._back_arrow_match(img, cr, roi=self._scale_roi((0, 860, 160, 110), cr))
                 if mb is not None:
                     self._click(mb.center[0], mb.center[1], cr, hwnd, dry_run, "魂幡主页最左下角「返回」箭头")
                 else:
@@ -3174,10 +3449,11 @@ class DailyLilianRunner(BiguanRunner):
                     cr = fresh
             except Exception:
                 pass
+        # 页面很短：向上滑一次（约 330px 行程）即可把底部被遮挡的第 3 行卡片全部显示出来，无需多次反复滑
         if delta_dir == "up":
-            p0, p1 = (860 * sx, 760 * sy), (860 * sx, 570 * sy)
+            p0, p1 = (860 * sx, 800 * sy), (860 * sx, 470 * sy)
         else:
-            p0, p1 = (860 * sx, 570 * sy), (860 * sx, 760 * sy)
+            p0, p1 = (860 * sx, 470 * sy), (860 * sx, 800 * sy)
         mx = (p0[0] + p1[0]) / 2.0
         pts_client = [(p0[0], p0[1]), (mx, (p0[1] + p1[1]) / 2.0), (p1[0], p1[1])]
         pts_screen = [(int(cr.left) + int(x), int(cr.top) + int(y)) for x, y in pts_client]
@@ -3194,15 +3470,14 @@ class DailyLilianRunner(BiguanRunner):
     def _lilian_scroll_to_top(self, hwnd, dry_run: bool) -> None:
         if getattr(self, "_lilian_is_scrolled", False):
             self._lilian_scroll(hwnd, dry_run, "down")
-            self._lilian_scroll(hwnd, dry_run, "down")
             self._lilian_is_scrolled = False
 
     def _find_card_info(self, hwnd, dry_run: bool, card_kw: str) -> tuple[str, int, int]:
         """在每日历练网格中找指定卡片下方的按钮（返回 ('领取'/'前往'/'已领取', bx, by)，找不到返回 ('', 0, 0)）。
 
-        默认就在当前位置先查一次（无需先拉回顶部）；找不到按钮（底部第 3 行遮挡）再小幅上滑约一行显示。
+        默认就在当前位置先查一次（无需先拉回顶部）；找不到按钮（底部第 3 行遮挡）只向上滑一次即可全部显示。
         """
-        for attempt in range(3):
+        for attempt in range(2):
             self._check_stop()
             img, cr = self._grab(hwnd)
             if self._is_reward_overlay(img, cr):
@@ -3236,9 +3511,9 @@ class DailyLilianRunner(BiguanRunner):
                     bt = _compact(b.text)
                     if int(b.center_y) <= int(855 * sy):
                         return bt, int(b.center_x), int(b.center_y)
-            # 目标在下方被遮挡或本轮未读到按钮 → 小幅上滑一次（约一行）让卡片进入清晰区
-            if attempt < 2:
-                self.log("INFO", f"「{card_kw}」卡片当前在下方遮挡区，小幅上滑列表显示按钮…")
+            # 目标在下方被遮挡 → 只向上滑一次把下方卡片全部显示出来（不多滑、不反复滑）
+            if attempt < 1:
+                self.log("INFO", f"「{card_kw}」卡片当前在下方遮挡区，向上滑动一次显示下方任务…")
                 self._lilian_scroll(hwnd, dry_run, "up")
         return "", 0, 0
 
@@ -3279,8 +3554,96 @@ class DailyLilianRunner(BiguanRunner):
                 return int(it.center_x), int(it.center_y)
         return None
 
+    def _read_xiushan_rem(self, img, cr) -> tuple[int, int] | None:
+        """读取修葺按钮下方 `今日剩余次数：R/T`（实机位置 (862,832)，如 9/10），返回 (剩余 R, 上限 T)。"""
+        txt = self._ocr_text_in(img, cr, (680, 808, 370, 52))
+        m = re.search(r"(\d+)\s*/\s*(\d+)", txt)
+        if m:
+            r, t = int(m.group(1)), int(m.group(2))
+            if 0 <= r <= 99 and 0 < t <= 99:
+                return r, t
+        return None
+
+    def _exec_xiushan_on_page(self, hwnd, dry_run: bool, xiushan_count: int, scope_label: str = "宗门修葺") -> int:
+        """在已打开的宗门修葺页面上按【今日目标总次数】执行补修（每日历练与宗门大任务共用同一规则）。
+
+        用户规则：先看「今日剩余次数 R/T」算今日已修次数 done = T - R。
+        例如用户已手动修 1 次显示 9/10，设定修葺次数为 3 → 还需补修 3 - 1 = 2 次（修到 7/10 即停）；
+        若设定次数 ≤ 今日已修次数或设定为 0 → 一次修葺都不点。
+        """
+        target = max(0, min(10, int(xiushan_count)))
+        rem0 = None
+        for _ in range(3):
+            im0, cr0 = self._grab(hwnd)
+            rem0 = self._read_xiushan_rem(im0, cr0)
+            if rem0 is not None:
+                break
+            self._sleep(0.3, dry_run=dry_run, scale=False)
+
+        if target == 0:
+            self.log("INFO", f"{scope_label}：修葺次数设为 0，仅查看不修葺")
+            return 0
+        if rem0 is not None:
+            r0, t0 = rem0
+            done_today = max(0, t0 - r0)
+            need = max(0, target - done_today)
+            self.log("INFO", f"{scope_label}：今日剩余 {r0}/{t0}（已修 {done_today} 次），设定今日目标 {target} 次 → 本次还需补修 {need} 次")
+            if need == 0:
+                self.log("INFO", f"{scope_label}：今日已修 {done_today} 次已达到设定目标 {target} 次，不再额外消耗资源修葺")
+                return 0
+        else:
+            need = target
+            self.log("WARN", f"{scope_label}：未读出今日剩余次数文本，按最多 {need} 次上限保守执行并在每轮前复查")
+
+        done_rep = 0
+        for k in range(1, need + 1):
+            self._check_stop()
+            img, cr = self._grab(hwnd)
+            if not self._is_xiushan_page(img, cr):
+                self.log("WARN", f"{scope_label}：修葺面板已离开，停止继续修葺")
+                break
+            cur_rem = self._read_xiushan_rem(img, cr)
+            prev_r = None
+            if cur_rem is not None:
+                prev_r, cur_t = cur_rem
+                cur_done = max(0, cur_t - prev_r)
+                if prev_r <= 0:
+                    self.log("INFO", f"{scope_label}：今日剩余修葺次数已为 0/ {cur_t}，停止修葺")
+                    break
+                if cur_done >= target:
+                    self.log("INFO", f"{scope_label}：复查今日已修 {cur_done} 次已达到目标 {target} 次，提前结束不再多修")
+                    break
+
+            items = self._ocr(img, roi=self._scale_roi((740, 750, 250, 66), cr))
+            b_it = next((x for x in items if _compact(getattr(x, "text", "")) in ("免费修葺", "修葺")), None)
+            btn_cx, btn_cy = (int(b_it.center_x), int(b_it.center_y)) if b_it is not None else self._ref_to_client(861, 793, cr)
+            is_free = b_it is not None and "免费" in _compact(b_it.text)
+            self._click_fast(btn_cx, btn_cy, cr, hwnd, dry_run, f"{scope_label}「{'免费修葺' if is_free else '修葺'}」按钮(本次第 {k}/{need} 次补修)", post_sleep=0.2)
+            # 免费修葺无弹窗；付费修葺弹仙玉确认窗 → 点金色「确定」，绝不碰右上「今日不再提醒」圆圈
+            has_cfm = self._poll_until(hwnd, lambda im, c: self._find_confirm_ok_pos(im, c) is not None, timeout=1.3, dry_run=dry_run, interval=0.18)
+            if has_cfm:
+                im_c, cr_c = self._grab(hwnd)
+                cpos = self._find_confirm_ok_pos(im_c, cr_c)
+                if cpos is not None:
+                    self._click_fast(cpos[0], cpos[1], cr_c, hwnd, dry_run, "宗门修葺待确认窗金色「确定」", post_sleep=0.2)
+                    self._poll_until(hwnd, lambda im, c: self._find_confirm_ok_pos(im, c) is None, timeout=1.8, dry_run=dry_run, interval=0.18)
+
+            # 闭环核对剩余次数是否减少（减少才算本次修葺生效；若未变化最多宽限一轮，防无响应狂点）
+            def _rem_dropped(im, c, _prev=prev_r):
+                rr = self._read_xiushan_rem(im, c)
+                return rr is not None and _prev is not None and rr[0] < _prev
+
+            decreased = self._poll_until(hwnd, _rem_dropped, timeout=1.5, dry_run=dry_run, interval=0.2) if prev_r is not None else True
+            done_rep += 1
+            if prev_r is not None and not decreased:
+                self.log("WARN", f"{scope_label}：第 {k} 次点击后剩余次数未减少（仍 {prev_r}），为防连续扣费异常立即停止本次修葺")
+                break
+
+        self.log("INFO", f"{scope_label}：本次实际补修 {done_rep} 次完成")
+        return done_rep
+
     def run_xiushan_flow(self, hwnd, dry_run: bool, xiushan_count: int) -> None:
-        self.log("INFO", f"—— 每日历练 · 宗门修葺（设定次数 {xiushan_count}，0 次仅查看） ——")
+        self.log("INFO", f"—— 每日历练 · 宗门修葺（今日目标修葺次数 {xiushan_count}，0 次仅查看） ——")
         status, bx, by = self._find_card_info(hwnd, dry_run, "宗门修葺")
         if status != "前往":
             self.log("INFO", f"「宗门修葺」卡片当前按钮为「{status or '未识别'}」，无需点前往，交由后续统一领奖")
@@ -3291,37 +3654,7 @@ class DailyLilianRunner(BiguanRunner):
             self._return_to_lilian(hwnd, dry_run)
             return
 
-        xiushan_count = max(0, min(10, int(xiushan_count)))
-        if xiushan_count == 0:
-            self.log("INFO", "修葺次数设为 0：已进入宗门修葺页查看，不做修葺直接关闭回每日历练窗口")
-        else:
-            done_rep = 0
-            for k in range(1, xiushan_count + 1):
-                self._check_stop()
-                img, cr = self._grab(hwnd)
-                if not self._is_xiushan_page(img, cr):
-                    break
-                rem_txt = self._ocr_text_in(img, cr, (740, 812, 250, 44))
-                m = re.search(r"(\d+)\s*/\s*(\d+)", rem_txt)
-                if m and int(m.group(1)) <= 0:
-                    self.log("INFO", "今日剩余修葺次数已为 0，停止修葺")
-                    break
-                items = self._ocr(img, roi=self._scale_roi((740, 750, 250, 66), cr))
-                b_it = next((x for x in items if _compact(getattr(x, "text", "")) in ("免费修葺", "修葺")), None)
-                btn_cx, btn_cy = (int(b_it.center_x), int(b_it.center_y)) if b_it is not None else self._ref_to_client(861, 793, cr)
-                is_free = b_it is not None and "免费" in _compact(b_it.text)
-                self._click_fast(btn_cx, btn_cy, cr, hwnd, dry_run, f"宗门修葺「{'免费修葺' if is_free else '修葺'}」按钮(第 {k} 次)", post_sleep=0.25)
-                done_rep += 1
-                # 第一次免费修葺不弹窗；第 2 次起会弹仙玉确认窗——统一轮询 1.5s，有确认窗才点确定，绝不碰「今日不再提醒」
-                has_cfm = self._poll_until(hwnd, lambda im, c: self._find_confirm_ok_pos(im, c) is not None, timeout=1.5, dry_run=dry_run, interval=0.2)
-                if has_cfm:
-                    im_c, cr_c = self._grab(hwnd)
-                    cpos = self._find_confirm_ok_pos(im_c, cr_c)
-                    if cpos is not None:
-                        self._click_fast(cpos[0], cpos[1], cr_c, hwnd, dry_run, "宗门修葺待确认窗金色「确定」", post_sleep=0.2)
-                        self._poll_until(hwnd, lambda im, c: self._find_confirm_ok_pos(im, c) is None, timeout=1.8, dry_run=dry_run, interval=0.2)
-                self._sleep(0.3, dry_run=dry_run, scale=False)
-            self.log("INFO", f"宗门修葺本次共执行 {done_rep} 次修葺操作")
+        self._exec_xiushan_on_page(hwnd, dry_run, xiushan_count, scope_label="每日历练·修葺")
 
         # 关闭修葺面板回到每日历练（点左下返回箭头优先，失败点弹窗外安全空白）
         for _ in range(3):
@@ -3603,6 +3936,13 @@ class DailyLilianRunner(BiguanRunner):
             self._return_to_lilian(hwnd, dry_run)
             return
 
+        self._exec_zm_task_on_page(hwnd, dry_run, refresh_count)
+        # 点返回回到每日历练主页（宗门任务规则是直接回历练主页）
+        self._return_to_lilian(hwnd, dry_run)
+
+    def _exec_zm_task_on_page(self, hwnd, dry_run: bool, refresh_count: int) -> None:
+        """在已打开的宗门任务主界面上执行共享逻辑（每日历练与宗门大任务完全一致）。"""
+        refresh_count = max(0, min(10, int(refresh_count)))
         self._setup_zm_auto_and_filter(hwnd, dry_run)
         self._claim_zm_completed_first(hwnd, dry_run)
 
@@ -3652,9 +3992,6 @@ class DailyLilianRunner(BiguanRunner):
             accepted += 1
         self._sleep(0.3, dry_run=dry_run, scale=False)
 
-        # 点返回回到每日历练主页（宗门任务规则是直接回历练主页）
-        self._return_to_lilian(hwnd, dry_run)
-
     # ---------- 第 5 步：队列领取已完成任务 + 点亮宝箱开全部历练奖励 ----------
     def claim_lilian_rewards_and_chests(self, hwnd, dry_run: bool) -> None:
         if not self._in_lilian_home(*self._grab(hwnd)):
@@ -3663,13 +4000,37 @@ class DailyLilianRunner(BiguanRunner):
                 return
         self._lilian_scroll_to_top(hwnd, dry_run)
 
+        # 每日任务「领取」按钮点击后不弹奖励窗：每轮只做一次 OCR 识别可领按钮数量和位置、裁取「领取」小图块模板，
+        # 随后在首格连续快击（不再每次 OCR、不每次等 2s 弹窗）；每次落指前只用毫秒级模板比对确认首格仍是「领取」才点，
+        # 一旦变成「前往」/已领取或列表未刷新立即停手，既快又绝不会误点「前往」。
         claims = 0
-        no_progress = 0
-        for _rnd in range(25):
+        act_checker = getattr(self.executor, "settings_auto_activate", None)
+
+        def _lq_centers_in_view(im_g, cr_g):
+            sxg, syg = self._sx_sy(cr_g)
+            items_g = self._ocr(im_g, roi=self._scale_roi((590, 400, 540, 465), cr_g))
+            pts = []
+            for it in items_g:
+                if _compact(getattr(it, "text", "")) != "领取":
+                    continue
+                bx, by = int(it.center_x), int(it.center_y)
+                if not self._btn_is_enabled_color(im_g, bx, by):
+                    continue
+                if not any(abs(bx - px) < 40 * sxg and abs(by - py) < 30 * syg for px, py in pts):
+                    pts.append((bx, by))
+            pts.sort(key=lambda p: (p[1], p[0]))
+            return pts
+
+        claim_batches = 0
+        bottom_checked = 0
+        loop_guard = 0
+        while claim_batches < 8 and loop_guard < 40:
+            loop_guard += 1
             self._check_stop()
             img, cr = self._grab(hwnd)
             if self._is_reward_overlay(img, cr):
-                self.close_reward_window_fast(hwnd, dry_run, context="历练领奖残留弹窗")
+                # 关奖励窗的迭代不占用领取批次额度，关完立刻继续下一批领取
+                self.close_reward_window_fast(hwnd, dry_run, context="历练领奖奖励弹窗")
                 continue
             if not self._in_lilian_home(img, cr):
                 self.log("WARN", "当前不在每日历练主页，先重新进入再领取")
@@ -3678,28 +4039,91 @@ class DailyLilianRunner(BiguanRunner):
                 self._lilian_scroll_to_top(hwnd, dry_run)
                 continue
 
-            # 队列规则：只认第一个方框下方的「领取」按钮（左上首格 row1 x≈665, y≈478），领完后面的会补上来
+            pts = _lq_centers_in_view(img, cr)
+            if not pts:
+                # 顶部没有可领了：页面短，只向上滑一次去底部看一眼还有没有漏领的「领取」；看过一轮后仍没有就结束
+                if bottom_checked == 0 and not getattr(self, "_lilian_is_scrolled", False):
+                    bottom_checked += 1
+                    self.log("INFO", "顶部可见卡片暂无可领按钮，向上滑动一次检查下方被遮挡的任务是否有「领取」…")
+                    self._lilian_scroll(hwnd, dry_run, "up")
+                    continue
+                break
+
+            # 优先在首格队列位置（x≈665 最左列 row1）点，队列补位会自动把后面的任务补到首格
             sx, sy = self._sx_sy(cr)
-            items = self._ocr(img, roi=self._scale_roi((590, 400, 220, 150), cr))
-            first_btns = [
-                it for it in items
-                if abs(it.center_x - 665 * sx) <= 48 * sx and 430 * sy <= it.center_y <= 525 * sy
-                and _compact(getattr(it, "text", "")) in ("领取", "前往", "已领取")
-            ]
-            if not first_btns:
+            slot_x_ref, slot_y_ref = 665.0, 478.0
+            anchor = min(pts, key=lambda p: (abs(p[0] - slot_x_ref * sx) > 60 * sx, abs(p[1] - slot_y_ref * sy), abs(p[0] - slot_x_ref * sx)))
+
+            # 从本帧裁取「领取」按钮核心图块（宽 106、高 34 参考像素，不含外框色差），用 SQDIFF_NORMED 做无 OCR 快速校验
+            tw, th = int(round(106 * sx)), int(round(34 * sy))
+            ax, ay = int(round(anchor[0])), int(round(anchor[1]))
+            x1, y1 = max(0, ax - tw // 2), max(0, ay - th // 2)
+            tpl_lq = img[y1:y1 + th, x1:x1 + tw].copy()
+            if tpl_lq.shape[0] < 10 or tpl_lq.shape[1] < 20:
                 break
-            b = first_btns[0]
-            bt = _compact(b.text)
-            if bt != "领取":
-                self.log("INFO", f"首格每日任务按钮已为「{bt}」，所有可领取的历练任务奖励均已领取")
-                break
-            self._click_fast(b.center_x, b.center_y, cr, hwnd, dry_run, f"首格每日任务「领取」按钮(第 {claims + 1} 个)", post_sleep=0.18)
-            got_pop = self._poll_until(hwnd, self._is_reward_overlay, timeout=2.0, dry_run=dry_run, interval=0.18)
-            if got_pop:
-                self.close_reward_window_fast(hwnd, dry_run, context=f"历练任务第 {claims + 1} 笔领取")
-            claims += 1
-            self._sleep(0.3, dry_run=dry_run, scale=False)
-            # 防列表不刷新死循环：若连续 3 次后首格仍是完全同一个领取按钮且画面无变化由 25 轮上限兜底
+
+            if callable(act_checker) and act_checker(hwnd) and hwnd and not dry_run:
+                try:
+                    self.executor.activate_fn(hwnd)
+                except Exception:
+                    pass
+
+            self.log("INFO", f"本轮识别到可见「领取」按钮 {len(pts)} 个，开始在首格位置连续快击领取（每击前仅做毫秒级图块校验）…")
+            clicked_this_pass = 0
+            miss_streak = 0
+            # 循环上限给首格补位/刷新动画留出少量空轮余量（空轮不点鼠标只多等 0.25s）
+            max_loops = min(60, max(len(pts) + 22, 30))
+            for k in range(max_loops):
+                self._check_stop()
+                if clicked_this_pass >= 35:
+                    break
+                im_k, cr_k = self._grab(hwnd)
+                # 纯模板毫秒级检查（零 OCR）：若偶发弹出「恭喜获得」奖励窗立刻停手交给外层关窗；
+                # 其它任何遮挡/列表变化也会使下方首格「领取」图块 SQDIFF 超阈值而自动停手，绝不盲点。
+                if self._find_tpl(im_k, "恭喜获得标题.png", threshold=0.80, roi=self._scale_roi((620, 125, 490, 130), cr_k)) is not None:
+                    break
+                ksx, ksy = self._sx_sy(cr_k)
+                cx_ref = slot_x_ref * ksx
+                cy_ref = slot_y_ref * ksy
+                rw, rh = int(round(160 * ksx)), int(round(64 * ksy))
+                rx = max(0, int(round(cx_ref - rw / 2)))
+                ry = max(0, int(round(cy_ref - rh / 2)))
+                if ry + rh > im_k.shape[0] or rx + rw > im_k.shape[1] or rw < tpl_lq.shape[1] or rh < tpl_lq.shape[0]:
+                    break
+                sub = im_k[ry:ry + rh, rx:rx + rw]
+                res = cv2.matchTemplate(sub, tpl_lq, cv2.TM_SQDIFF_NORMED)
+                _min_v, _max_v, min_loc, _max_loc = cv2.minMaxLoc(res)
+                if _min_v > 0.06:
+                    miss_streak += 1
+                    # 列表补位有短暂滑动动画：首次没匹配到只多等 0.25s 复查一次（期间不点鼠标），连续 2 次不匹配才真停
+                    if miss_streak >= 2:
+                        break
+                    self._sleep(0.25, dry_run=dry_run, scale=False)
+                    continue
+                miss_streak = 0
+                click_cx = rx + min_loc[0] + tpl_lq.shape[1] // 2
+                click_cy = ry + min_loc[1] + tpl_lq.shape[0] // 2
+                if dry_run:
+                    self._click_fast(click_cx, click_cy, cr_k, hwnd, dry_run, "首格「领取」(试运行)", post_sleep=0.05)
+                else:
+                    self.mouse.click_screen(int(cr_k.left) + click_cx, int(cr_k.top) + click_cy)
+                claims += 1
+                clicked_this_pass += 1
+                self._sleep(0.20, dry_run=dry_run, scale=False)
+
+            claim_batches += 1
+            self.log("INFO", f"第 {claim_batches} 批快击结束：本批点击 {clicked_this_pass} 次，累计领取点击 {claims} 次")
+            self._sleep(0.35, dry_run=dry_run, scale=False)
+            # 若本批一次都没点动（例如首格是前往而其它位置才是领取），直接按本轮 OCR 精确坐标点可见「领取」按钮
+            if clicked_this_pass == 0:
+                if pts:
+                    for bx2, by2 in pts[:8]:
+                        self._check_stop()
+                        self._click_fast(bx2, by2, cr, hwnd, dry_run, "可见「领取」按钮(精确坐标补点)", post_sleep=0.15)
+                        claims += 1
+                    self._sleep(0.3, dry_run=dry_run, scale=False)
+                else:
+                    break
 
         self.log("INFO", f"每日历练任务奖励队列领取完成，本次共点击领取 {claims} 笔")
 
@@ -3752,6 +4176,629 @@ class DailyLilianRunner(BiguanRunner):
         self._run_timed("历练日常 4/4：宗门任务", self.run_zm_task_flow, hwnd, dry_run, zm_refresh_count)
         self._run_timed("领取历练任务奖励与开启宝箱", self.claim_lilian_rewards_and_chests, hwnd, dry_run)
         self.log("SUCCESS", "「洞府 · 每日历练」子任务完成")
+        return True
+
+
+class ZongmenDailyRunner(DailyLilianRunner):
+    """宗门大任务执行器：宗门修葺、宗门任务两个独立子任务，规则与每日历练同源共享。
+
+    实机坐标与行为（2026-12-29 验证）：
+    - 底部七大功能「宗门」图标客户区参考 `(995, 885)`；宗门主界面特征：场景标签含「宗门大殿」(860,499) 与「宗门任务」(775,611)。
+    - 宗门大殿：点标签上方 42px 图标 `(860,457)` 进入；右上蓝色「修葺」模板 `宗门系统-宗门大殿右上角修葺按钮.png` 匹配 `(1047,203)` 分 1.0。
+    - 修葺弹卡：按钮 `(862,794)`，下方「今日剩余次数 R/10」`(862,832)`；点 `(640,922)` 关弹卡回大殿主页，再点左下返回箭头 `(639,923)` 回宗门主界面。
+    - 宗门任务：点标签上方 40px 图标 `(775,572)` 进入；任务页内点左下返回箭头 `(637,919)` 直接回宗门主界面。
+    """
+
+    DADIAN_XS_BTN_TPL = "宗门系统-宗门大殿右上角修葺按钮.png"
+
+    # ---------- 页面状态识别 ----------
+    def _dadian_xs_btn_match(self, img, cr):
+        return self._find_tpl(img, self.DADIAN_XS_BTN_TPL, threshold=0.85, roi=self._scale_roi((950, 150, 190, 110), cr))
+
+    def _is_dadian_page(self, img, cr) -> bool:
+        """宗门大殿主页（未打开修葺弹窗状态）。"""
+        if self._is_xiushan_page(img, cr):
+            return False
+        if self._dadian_xs_btn_match(img, cr) is not None:
+            return True
+        lv_txt = self._ocr_text_in(img, cr, (640, 165, 420, 80))
+        path_txt = self._ocr_text_in(img, cr, (600, 230, 500, 50))
+        return ("宗门等级" in lv_txt or "建设度" in lv_txt) and "提升途径" in path_txt
+
+    def _is_zongmen_main(self, img, cr) -> bool:
+        """宗门主界面（大地图场景，非大殿/任务/修葺页）。"""
+        if self._is_xiushan_page(img, cr) or self._is_zm_task_page(img, cr) or self._is_dadian_page(img, cr):
+            return False
+        # 快速排除灭星舟主界面：灭星舟场景标签是 大千古界/邪域 等，没有 宗门大殿 标签
+        sc = self._ocr_text_in(img, cr, (550, 330, 700, 420))
+        return ("宗门大殿" in sc or "大殿" in sc) and any(k in sc for k in ("宗门任务", "宗门丹炉", "宗门秘藏", "宗门底蕴"))
+
+    # ---------- 导航与收尾 ----------
+    def enter_zongmen_main(self, hwnd, dry_run: bool) -> bool:
+        for _step in range(10):
+            self._check_stop()
+            img, cr = self._grab(hwnd)
+            if self._is_zongmen_main(img, cr):
+                return True
+            if self._is_xiushan_page(img, cr):
+                self._click_fast(int(640 * cr.width / REF_W), int(922 * cr.height / REF_H), cr, hwnd, dry_run, "点左下 (640,922) 关闭修葺弹窗", post_sleep=0.3)
+                self._sleep(0.4, dry_run=dry_run)
+                continue
+            if self._is_dadian_page(img, cr) or self._is_zm_task_page(img, cr):
+                mb = self._back_arrow_match(img, cr)
+                if mb is not None:
+                    self._click(mb.center[0], mb.center[1], cr, hwnd, dry_run, "点左下返回箭头回宗门主界面")
+                else:
+                    self._click_ref(640, 922, cr, hwnd, dry_run, "点左下返回参考位回宗门主界面")
+                self._sleep(0.6, dry_run=dry_run)
+                continue
+            # 其它页面：有底部七大功能栏则直接点「宗门」图标；没有底栏则先点返回/空白退回主场景
+            bottom_txt = self._ocr_text_in(img, cr, (480, 890, 740, 70))
+            if any(k in bottom_txt for k in ("功法", "灭星舟", "洞府", "宗门")):
+                self._click_ref(995, 885, cr, hwnd, dry_run, "底部七大功能「宗门」图标")
+                if self._poll_until(hwnd, self._is_zongmen_main, timeout=2.8, dry_run=dry_run, interval=0.25):
+                    return True
+                continue
+            mb2 = self._back_arrow_match(img, cr)
+            if mb2 is not None:
+                self._click(mb2.center[0], mb2.center[1], cr, hwnd, dry_run, "子页面左下返回箭头退回主场景")
+            else:
+                self._click_ref(640, 922, cr, hwnd, dry_run, "点左下返回位退出子面板")
+            self._sleep(0.6, dry_run=dry_run)
+        ok = self._is_zongmen_main(*self._grab(hwnd))
+        if not ok:
+            self.log("WARN", "多次尝试后仍未确认处于宗门主界面")
+        return ok
+
+    def enter_zongmen_dadian(self, hwnd, dry_run: bool) -> bool:
+        if not self.enter_zongmen_main(hwnd, dry_run):
+            return False
+        for attempt in range(1, 3):
+            self._check_stop()
+            img, cr = self._grab(hwnd)
+            if self._is_dadian_page(img, cr):
+                return True
+            items = self._ocr(img, roi=self._scale_roi((680, 440, 360, 120), cr))
+            it = next((x for x in items if "宗门大殿" in _compact(getattr(x, "text", ""))), None)
+            if it is not None:
+                self._click(it.center_x, it.center_y - int(42 * (cr.height / REF_H)), cr, hwnd, dry_run, "宗门主界面「宗门大殿」图标")
+            else:
+                self._click_ref(860, 457, cr, hwnd, dry_run, "宗门大殿图标(参考坐标)")
+            if self._poll_until(hwnd, self._is_dadian_page, timeout=3.5, dry_run=dry_run, interval=0.25):
+                self.log("INFO", "已进入「宗门大殿」主页")
+                return True
+            self.log("WARN", f"第 {attempt} 次进入宗门大殿未确认成功，回宗门主界面重试")
+            self.enter_zongmen_main(hwnd, dry_run)
+        return False
+
+    def _open_dadian_xiushan_modal(self, hwnd, dry_run: bool) -> bool:
+        if not self.enter_zongmen_dadian(hwnd, dry_run):
+            self.log("ERROR", "未能进入「宗门大殿」主页，无法打开右上修葺面板")
+            return False
+        img, cr = self._grab(hwnd)
+        m = self._dadian_xs_btn_match(img, cr)
+        if m is not None:
+            self._click(m.center[0], m.center[1], cr, hwnd, dry_run, f"宗门大殿右上「修葺」蓝按钮(模板 {m.score:.2f})")
+        else:
+            its = self._ocr(img, roi=self._scale_roi((950, 170, 190, 70), cr))
+            it = next((x for x in its if _compact(getattr(x, "text", "")) == "修葺"), None)
+            if it is not None:
+                self._click(it.center_x, it.center_y, cr, hwnd, dry_run, "宗门大殿右上「修葺」蓝按钮(OCR)")
+            else:
+                self._click_ref(1047, 203, cr, hwnd, dry_run, "宗门大殿右上「修葺」蓝按钮(参考坐标)")
+
+        def _xs_modal_ready(im, c):
+            return self._is_xiushan_page(im, c) and "次数" in self._ocr_text_in(im, c, (680, 808, 370, 52))
+
+        if self._poll_until(hwnd, _xs_modal_ready, timeout=3.5, dry_run=dry_run, interval=0.25):
+            self.log("INFO", "已打开宗门大殿「修葺」面板")
+            return True
+        # 二次补点一次修葺入口按钮（首次点击可能被页面切换动画吞掉）
+        im2, cr2 = self._grab(hwnd)
+        m2 = self._dadian_xs_btn_match(im2, cr2)
+        if m2 is not None:
+            self._click(m2.center[0], m2.center[1], cr2, hwnd, dry_run, "补点宗门大殿右上「修葺」按钮")
+            return bool(self._poll_until(hwnd, _xs_modal_ready, timeout=3.0, dry_run=dry_run, interval=0.25))
+        return False
+
+    def _finish_dadian_xiushan_to_zm_main(self, hwnd, dry_run: bool) -> None:
+        """按用户指定路径收尾：先点左下 (640,922) 关闭修葺界面 → 再点左下返回箭头回宗门主界面。"""
+        for _ in range(4):
+            self._check_stop()
+            im, cr = self._grab(hwnd)
+            if not self._is_xiushan_page(im, cr):
+                break
+            # 若残留确认弹窗先点取消，避免模态拦截空白点击
+            if self._dismiss_modal_confirm_if_open(hwnd, im, cr, dry_run, "点「取消」关闭残留修葺确认框"):
+                continue
+            self._click_fast(int(640 * cr.width / REF_W), int(922 * cr.height / REF_H), cr, hwnd, dry_run, "修葺完成点左下 (640,922) 关闭修葺界面", post_sleep=0.3)
+            self._poll_until(hwnd, lambda im2, c: not self._is_xiushan_page(im2, c), timeout=1.6, dry_run=dry_run, interval=0.22)
+
+        for _ in range(4):
+            self._check_stop()
+            im1, cr1 = self._grab(hwnd)
+            if self._is_zongmen_main(im1, cr1):
+                self.log("SUCCESS", "宗门修葺收尾完成，已回到宗门主界面")
+                return
+            mb = self._back_arrow_match(im1, cr1)
+            if mb is not None:
+                self._click(mb.center[0], mb.center[1], cr1, hwnd, dry_run, "大殿主页左下「返回」按钮回宗门主界面")
+            else:
+                self._click_ref(639, 923, cr1, hwnd, dry_run, "大殿主页左下返回按钮(参考坐标)")
+            if self._poll_until(hwnd, self._is_zongmen_main, timeout=2.2, dry_run=dry_run, interval=0.25):
+                self.log("SUCCESS", "宗门修葺收尾完成，已回到宗门主界面")
+                return
+            # 若回到的是其它场景，交给通用宗门主界面导航兜底
+            if self.enter_zongmen_main(hwnd, dry_run):
+                self.log("SUCCESS", "宗门修葺收尾完成，已回到宗门主界面")
+                return
+
+    def run_zm_xiushan_daily(self, hwnd, dry_run: bool, xiushan_count: int = 3) -> bool:
+        self.log("INFO", f"—— 宗门 · 宗门修葺（设定今日目标次数 {xiushan_count}，按今日已修次数自动补齐） ——")
+        if not self._run_timed("进入宗门主界面", self.enter_zongmen_main, hwnd, dry_run):
+            self.log("ERROR", "未能进入宗门主界面，跳过本次宗门修葺任务")
+            return False
+        ok_modal = self._run_timed("进入宗门大殿并打开修葺面板", self._open_dadian_xiushan_modal, hwnd, dry_run)
+        if ok_modal:
+            self._run_timed("宗门修葺：核对今日剩余次数并补修", self._exec_xiushan_on_page, hwnd, dry_run, xiushan_count, "宗门·修葺")
+        else:
+            self.log("WARN", "未能打开宗门修葺面板，直接收尾回宗门主界面")
+        self._run_timed("修葺收尾：关修葺界面并回宗门主界面", self._finish_dadian_xiushan_to_zm_main, hwnd, dry_run)
+        self.log("SUCCESS", "「宗门 · 宗门修葺」子任务结束")
+        return True
+
+    def _return_zm_task_to_zongmen_main(self, hwnd, dry_run: bool) -> None:
+        for _ in range(4):
+            self._check_stop()
+            im, cr = self._grab(hwnd)
+            if self._is_zongmen_main(im, cr):
+                self.log("SUCCESS", "宗门任务收尾完成，已回到宗门主界面")
+                return
+            if self._is_reward_overlay(im, cr):
+                self.close_reward_window_fast(hwnd, dry_run, context="宗门任务返回前关残留奖励窗")
+                continue
+            mb = self._back_arrow_match(im, cr)
+            if mb is not None:
+                self._click(mb.center[0], mb.center[1], cr, hwnd, dry_run, "宗门任务页左下返回按钮回宗门主界面")
+            else:
+                self._click_ref(640, 922, cr, hwnd, dry_run, "宗门任务页左下返回位")
+            if self._poll_until(hwnd, self._is_zongmen_main, timeout=2.2, dry_run=dry_run, interval=0.25):
+                self.log("SUCCESS", "宗门任务收尾完成，已回到宗门主界面")
+                return
+        self.enter_zongmen_main(hwnd, dry_run)
+
+    def run_zm_task_from_zongmen_daily(self, hwnd, dry_run: bool, refresh_count: int = 1) -> bool:
+        self.log("INFO", f"—— 宗门 · 宗门任务（刷新次数设定 {refresh_count}，逻辑与每日历练宗门任务一致） ——")
+        if not self._run_timed("进入宗门主界面", self.enter_zongmen_main, hwnd, dry_run):
+            self.log("ERROR", "未能进入宗门主界面，跳过本次宗门任务")
+            return False
+
+        def _enter_zmtask(_h, _d):
+            for attempt in range(1, 3):
+                im, cr = self._grab(hwnd)
+                if self._is_zm_task_page(im, cr):
+                    return True
+                items = self._ocr(im, roi=self._scale_roi((600, 540, 360, 140), cr))
+                it = next((x for x in items if _compact(getattr(x, "text", "")) == "宗门任务"), None)
+                if it is not None:
+                    self._click(it.center_x, it.center_y - int(40 * (cr.height / REF_H)), cr, hwnd, dry_run, "宗门主界面「宗门任务」图标")
+                else:
+                    self._click_ref(775, 572, cr, hwnd, dry_run, "宗门任务图标(参考坐标)")
+                if self._poll_until(hwnd, self._is_zm_task_page, timeout=3.5, dry_run=dry_run, interval=0.25):
+                    return True
+                self.log("WARN", f"第 {attempt} 次点击宗门任务图标未确认进入，重试")
+            return self._is_zm_task_page(*self._grab(hwnd))
+
+        ok_task = self._run_timed("从宗门主界面进入宗门任务页", _enter_zmtask, hwnd, dry_run)
+        if ok_task:
+            self._run_timed("宗门任务：接取设置/领奖/刷新/补接满", self._exec_zm_task_on_page, hwnd, dry_run, refresh_count)
+        else:
+            self.log("WARN", "未能进入宗门任务页，直接回宗门主界面")
+        self._run_timed("宗门任务收尾回宗门主界面", self._return_zm_task_to_zongmen_main, hwnd, dry_run)
+        self.log("SUCCESS", "「宗门 · 宗门任务」子任务结束")
+        return True
+
+
+class SignInDailyRunner(MxzDailyRunner):
+    """「每日签到和领取」大任务执行器：长生阁签到、御魔之境领取与报名、紫薇宝库免费奖励。
+
+    实测要点（2026-12-29 验证）：
+    - 右侧竖条图标随活动动态上下移动：长生阁/御魔之境白色文字 OCR 稳定（客户区标签 x≈1671），图标点击中心 = 标签中心正上方约 38px。
+    - 紫薇宝库黄色字 OCR 不稳，用 `紫薇宝库-含右上角红点.png` 左上 `[:44,:46]` 纯图标核心（不含红点与文字）匹配，有无红点都 0.99~1.0。
+    - 星官赐福签到格：5 列卡片，红点为规整圆点（19×19、填充率 0.66），卡片中心在红点左下约 (-40, +55) 处；避开底部功能 tab 与赐福1次按钮。
+    - 御魔按钮模板实测分：领取 0.853（th 0.80），报名参加 0.732（干扰页 ≤0.53，th 0.68），均叠加蓝/金启用颜色与 OCR 校验。
+    - 紫薇宝库左侧菜单固定 y：双卡 479、每日特惠 564、天命特惠 649、日礼包 734、周礼包 819（x=627）。
+      点亮宝箱检测 `(1045:1125, 255:330)`：亮金 meanV≈201/金像素≈3067，灰蓝宝箱 meanV≈138/金像素≈272。
+      双卡圆形领取在 x≈1060（y≈551/815）；日/周礼包免费「领取」在 (787,705)，付费钮均为数字价格，绝不点数字价格钮。
+    """
+
+    ZW_LEFT_MENU = (
+        ("双卡", (627, 479)),
+        ("每日特惠", (627, 564)),
+        ("天命特惠", (627, 649)),
+        ("日礼包", (627, 734)),
+        ("周礼包", (627, 819)),
+    )
+
+    # ---------- 右侧竖条入口定位 ----------
+    def _right_strip_label_icon_point(self, img, cr, label_kw: str) -> tuple[int, int] | None:
+        items = self._ocr(img, roi=self._scale_roi((1560, 50, 164, 860), cr))
+        exact = [x for x in items if _compact(getattr(x, "text", "")) == label_kw]
+        cand = exact or [x for x in items if label_kw in _compact(getattr(x, "text", "")) and len(_compact(getattr(x, "text", ""))) <= len(label_kw) + 2]
+        if not cand:
+            return None
+        it = min(cand, key=lambda x: abs(x.center_x - 1671 * (cr.width / REF_W)))
+        _, sy = self._sx_sy(cr)
+        return (int(round(it.center_x)), int(round(it.center_y - 38 * sy)))
+
+    def _zw_entry_point(self, img, cr) -> tuple[int, int] | None:
+        t = self._tpl("紫薇宝库-含右上角红点.png")
+        if t is None:
+            return None
+        icon_core = t[:44, :46]  # 纯图标核心：避开右上角红点（有无红点都能 0.99+ 匹配）与下方文字
+        ms = match_template(img, icon_core, threshold=0.85, max_results=1, roi=self._scale_roi((1590, 40, 134, 860), cr))
+        return (int(ms[0].center[0]), int(ms[0].center[1])) if ms else None
+
+    def _enter_right_strip_page(self, hwnd, dry_run: bool, mode: str, label_kw: str, ready_pred, page_nice_name: str) -> bool:
+        for attempt in range(1, 4):
+            self._check_stop()
+            self.ensure_mxz_main(hwnd, dry_run, attempts=2)
+            img, cr = self._grab(hwnd)
+            pt = self._zw_entry_point(img, cr) if mode == "template_zw" else self._right_strip_label_icon_point(img, cr, label_kw)
+            if pt is None:
+                self.log("WARN", f"右侧竖条第 {attempt} 次未定位到「{label_kw}」图标（可能当日未开放），刷新重试…")
+                self._sleep(0.8, dry_run=dry_run)
+                continue
+            self._click(pt[0], pt[1], cr, hwnd, dry_run, f"右侧竖条「{label_kw}」图标 ({pt[0]},{pt[1]})")
+            if self._poll_until(hwnd, ready_pred, timeout=4.0, dry_run=dry_run, interval=0.25):
+                self.log("INFO", f"已进入「{page_nice_name}」页面")
+                return True
+            self.log("WARN", f"第 {attempt} 次点击「{label_kw}」后未确认进入目标页，回灭星舟主页重试")
+        return False
+
+    # ---------- 子任务 1：长生阁（星官赐福每日签到） ----------
+    def _is_xingguan_page(self, img, cr) -> bool:
+        top_t = self._ocr_text_in(img, cr, (590, 8, 310, 65))
+        if "星官赐福" in top_t or "星官" in top_t:
+            return True
+        mid_t = self._ocr_text_in(img, cr, (740, 440, 250, 70))
+        return "赐福1次" in mid_t or "赐福" in mid_t and "星官" in top_t
+
+    def _signin_red_dot_cells(self, img, cr) -> list[tuple[int, int, int, int]]:
+        """在 5 列签到奖励格区域找右上角小红点（规整圆点），返回 (卡片点击x, 点击y, 红点x, 红点y)。"""
+        rx, ry, rw, rh = self._scale_roi((595, 500, 535, 365), cr)
+        x1, y1 = max(0, rx), max(0, ry)
+        x2, y2 = min(img.shape[1], rx + rw), min(img.shape[0], ry + rh)
+        sub = img[y1:y2, x1:x2]
+        if sub.size == 0:
+            return []
+        hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
+        red_mask = cv2.bitwise_or(
+            cv2.inRange(hsv, (0, 150, 120), (10, 255, 255)),
+            cv2.inRange(hsv, (170, 150, 120), (180, 255, 255)),
+        )
+        n, _lab, stats, cent = cv2.connectedComponentsWithStats(red_mask)
+        sx, sy = self._sx_sy(cr)
+        out = []
+        for s, c in zip(stats[1:], cent[1:]):
+            bw, bh, area = int(s[2]), int(s[3]), int(s[4])
+            if area < 85 * sx * sy:
+                continue
+            if not (11 * sx <= bw <= 26 * sx and 11 * sy <= bh <= 26 * sy):
+                continue
+            if not (0.72 <= bw / max(1, bh) <= 1.38) or (area / float(max(1, bw * bh))) < 0.52:
+                continue
+            gx, gy = x1 + float(c[0]), y1 + float(c[1])
+            # 红点在矩形格右上角，格子中心在红点的左下方（实测偏移 -40, +55 落在卡片图标正中）
+            cx, cy = int(round(gx - 40 * sx)), int(round(gy + 55 * sy))
+            if 605 * sx <= cx <= 1125 * sx and 530 * sy <= cy <= 862 * sy:
+                out.append((cx, cy, int(round(gx)), int(round(gy))))
+        out.sort(key=lambda p: (p[3], p[2]))
+        return out
+
+    def run_changsheng_signin(self, hwnd, dry_run: bool) -> bool:
+        self.log("INFO", "—— 每日签到和领取 · 长生阁每日签到（星官赐福红点奖励格） ——")
+
+        def _enter(_h, _d):
+            return self._enter_right_strip_page(hwnd, dry_run, "label", "长生阁", self._is_xingguan_page, "星官赐福（每日签到）")
+
+        ok_enter = self._run_timed("回灭星舟主页并进入长生阁签到页", _enter, hwnd, dry_run)
+        if ok_enter:
+            def _sign_cells(_h, _d):
+                claimed_rounds = 0
+                for rnd in range(1, 6):
+                    self._check_stop()
+                    im, cr = self._grab(hwnd)
+                    if self._is_reward_overlay(im, cr):
+                        self.close_reward_window_fast(hwnd, dry_run, context="签到页残留奖励窗")
+                        continue
+                    if not self._is_xingguan_page(im, cr):
+                        break
+                    cells = self._signin_red_dot_cells(im, cr)
+                    if not cells:
+                        self.log("INFO", "星官赐福签到格中已无右上角红点（今日已签到或无待领签到奖励）")
+                        break
+                    cx, cy, dx, dy = cells[0]
+                    self.log("INFO", f"第 {rnd} 轮发现 {len(cells)} 个带红点签到格，点击首个红点格（红点 {dx},{dy} → 点击 {cx},{cy}）")
+                    self._click(cx, cy, cr, hwnd, dry_run, "签到奖励格（右上角带红点）")
+                    self._poll_until(hwnd, self._is_reward_overlay, timeout=3.0, dry_run=dry_run, interval=0.18)
+                    self.close_reward_window_fast(hwnd, dry_run, context=f"第 {rnd} 次签到奖励弹窗")
+                    self._sleep(0.3, dry_run=dry_run, scale=False)
+                    claimed_rounds += 1
+                self.log("SUCCESS", f"长生阁签到操作完成，本次点击红点签到格 {claimed_rounds} 次")
+
+            self._run_timed("点击右上角红点签到格并关奖励窗", _sign_cells, hwnd, dry_run)
+        else:
+            self.log("WARN", "未能进入「星官赐福」签到页（右侧竖条可能今日无长生阁入口）")
+
+        def _finish(_h, _d):
+            im, cr = self._grab(hwnd)
+            if not self._is_mxz_main_scene(im, cr):
+                mb = self._back_arrow_match(im, cr)
+                if mb is not None:
+                    self._click(mb.center[0], mb.center[1], cr, hwnd, dry_run, "签到页左下返回箭头回灭星舟主页")
+                else:
+                    self._click_ref(640, 922, cr, hwnd, dry_run, "签到页左下返回位置回灭星舟主页")
+                self._poll_until(hwnd, self._is_mxz_main_scene, timeout=2.8, dry_run=dry_run, interval=0.25)
+            self.ensure_mxz_main(hwnd, dry_run, attempts=3)
+            self.log("SUCCESS", "长生阁签到子任务结束，已回到灭星舟主页")
+
+        self._run_timed("签到收尾回灭星舟主页", _finish, hwnd, dry_run)
+        return True
+
+    # ---------- 子任务 2：御魔之境（领取 + 报名参加明天） ----------
+    def _is_yumo_page(self, img, cr) -> bool:
+        return "御魔之境" in self._ocr_text_in(img, cr, (560, 8, 250, 65))
+
+    def _find_yumo_button(self, img, cr, kind: str):
+        roi = self._scale_roi((700, 730, 330, 160), cr)
+        if kind == "lingqu":
+            m = self._find_tpl(img, "御魔之境-领取按钮.png", threshold=0.80, roi=roi)
+            if m is not None and self._btn_is_enabled_color(img, int(m.center[0]), int(m.center[1])):
+                return (int(m.center[0]), int(m.center[1]), f"蓝色「领取」按钮(模板 {m.score:.2f})")
+            its = self._ocr(img, roi=self._scale_roi((720, 750, 290, 130), cr))
+            for it in its:
+                if _compact(getattr(it, "text", "")) == "领取" and self._btn_is_enabled_color(img, int(it.center_x), int(it.center_y)):
+                    return (int(it.center_x), int(it.center_y), "「领取」按钮(OCR)")
+            return None
+        # 报名参加：先确认底部不是纯「已报名」状态
+        bot_txt = self._ocr_text_in(img, cr, (700, 750, 330, 130))
+        if "已报名" in bot_txt and "报名参加" not in bot_txt:
+            return None
+        m2 = self._find_tpl(img, "御魔之境-报名参加按钮.png", threshold=0.68, roi=roi)
+        if m2 is not None and self._btn_is_enabled_color(img, int(m2.center[0]), int(m2.center[1])):
+            return (int(m2.center[0]), int(m2.center[1]), f"黄色「报名参加」按钮(模板 {m2.score:.2f})")
+        for it in self._ocr(img, roi=self._scale_roi((700, 750, 330, 130), cr)):
+            if _compact(getattr(it, "text", "")) == "报名参加" and self._btn_is_enabled_color(img, int(it.center_x), int(it.center_y)):
+                return (int(it.center_x), int(it.center_y), "「报名参加」按钮(OCR)")
+        return None
+
+    def run_yumo_daily(self, hwnd, dry_run: bool) -> bool:
+        self.log("INFO", "—— 每日签到和领取 · 御魔之境（领取奖励 + 报名参加明日活动） ——")
+
+        def _enter(_h, _d):
+            return self._enter_right_strip_page(hwnd, dry_run, "label", "御魔之境", self._is_yumo_page, "御魔之境")
+
+        if self._run_timed("回灭星舟主页并进入御魔之境", _enter, hwnd, dry_run):
+            def _claim_step(_h, _d):
+                clicks = 0
+                for _ in range(3):
+                    self._check_stop()
+                    im, cr = self._grab(hwnd)
+                    if not self._is_yumo_page(im, cr):
+                        break
+                    btn = self._find_yumo_button(im, cr, "lingqu")
+                    if btn is None:
+                        break
+                    self._click(btn[0], btn[1], cr, hwnd, dry_run, f"御魔之境{btn[2]}")
+                    self._poll_until(hwnd, self._is_reward_overlay, timeout=3.0, dry_run=dry_run, interval=0.18)
+                    self.close_reward_window_fast(hwnd, dry_run, context="御魔之境领取奖励弹窗")
+                    self._sleep(0.3, dry_run=dry_run, scale=False)
+                    clicks += 1
+                self.log("INFO" if clicks else "INFO", f"御魔之境「领取」点击完成：本次共点击 {clicks} 次" if clicks else "御魔之境当前无「领取」按钮（未参加活动或无奖励）")
+
+            self._run_timed("御魔之境：领取可领奖励并关窗", _claim_step, hwnd, dry_run)
+
+            def _signup_step(_h, _d):
+                for attempt in range(1, 3):
+                    self._check_stop()
+                    im, cr = self._grab(hwnd)
+                    if not self._is_yumo_page(im, cr):
+                        return
+                    btn = self._find_yumo_button(im, cr, "baoming")
+                    if btn is None:
+                        self.log("INFO", "御魔之境当前无需点击「报名参加」（已报名或按钮未启用）")
+                        return
+                    self._click(btn[0], btn[1], cr, hwnd, dry_run, f"御魔之境{btn[2]}（参加明日活动）")
+                    # 兼容可能弹出的确认框（点确定）或奖励窗（关闭），轮询按钮状态变化
+                    for _ in range(8):
+                        self._sleep(0.25, dry_run=dry_run, scale=False)
+                        im2, cr2 = self._grab(hwnd)
+                        cp = self._find_confirm_ok_pos_for_yumo(im2, cr2)
+                        if cp is not None:
+                            self._click(cp[0], cp[1], cr2, hwnd, dry_run, "御魔报名确认弹窗「确定」")
+                            self._sleep(0.3, dry_run=dry_run, scale=False)
+                            continue
+                        if self._is_reward_overlay(im2, cr2):
+                            self.close_reward_window_fast(hwnd, dry_run, context="御魔报名/领取奖励窗")
+                            continue
+                        if self._find_yumo_button(im2, cr2, "baoming") is None:
+                            self.log("SUCCESS", "御魔之境已成功点击「报名参加」明日活动（按钮状态已变化）")
+                            return
+                    self.log("WARN", f"第 {attempt} 次点击「报名参加」后按钮仍在，{'再试一次' if attempt < 2 else '按当前状态继续收尾'}")
+
+            self._run_timed("御魔之境：点击报名参加明日活动", _signup_step, hwnd, dry_run)
+        else:
+            self.log("WARN", "未能进入「御魔之境」主页")
+
+        def _finish(_h, _d):
+            im, cr = self._grab(hwnd)
+            if not self._is_mxz_main_scene(im, cr):
+                mb = self._back_arrow_match(im, cr)
+                if mb is not None:
+                    self._click(mb.center[0], mb.center[1], cr, hwnd, dry_run, "御魔之境左下返回箭头回灭星舟主页")
+                else:
+                    self._click_ref(639, 923, cr, hwnd, dry_run, "御魔之境左下返回按钮回灭星舟主页")
+                self._poll_until(hwnd, self._is_mxz_main_scene, timeout=2.8, dry_run=dry_run, interval=0.25)
+            self.ensure_mxz_main(hwnd, dry_run, attempts=3)
+            self.log("SUCCESS", "御魔之境子任务结束，已回到灭星舟主页")
+
+        self._run_timed("御魔之境收尾回灭星舟主页", _finish, hwnd, dry_run)
+        return True
+
+    def _find_confirm_ok_pos_for_yumo(self, img, cr):
+        if self._find_cancel_btn(img, cr) is None:
+            return None
+        m = self._find_dialog_confirm_btn(img, cr)
+        if m is not None and self._btn_is_enabled_color(img, int(m.center[0]), int(m.center[1])):
+            return int(m.center[0]), int(m.center[1])
+        return None
+
+    # ---------- 子任务 3：紫薇宝库（五步免费奖励，绝不购买充值） ----------
+    def _is_ziwei_page(self, img, cr) -> bool:
+        t = self._ocr_text_in(img, cr, (610, 10, 200, 55))
+        return "宝库" in t and ("微" in t or "紫" in t)
+
+    def _zw_click_left_tab(self, hwnd, dry_run: bool, tab_key: str, ref_xy: tuple[int, int]) -> bool:
+        for _attempt in range(2):
+            self._check_stop()
+            img, cr = self._grab(hwnd)
+            if not self._is_ziwei_page(img, cr):
+                # 若弹了遮挡弹窗先尝试关弹窗
+                self._click_blank_close(cr, hwnd, dry_run, "紫薇宝库页内异常先点左下尝试恢复")
+                self._sleep(0.4, dry_run=dry_run)
+                img, cr = self._grab(hwnd)
+                if not self._is_ziwei_page(img, cr):
+                    return False
+            # 只在左侧菜单窄列 x 588..670 内找标签，绝不点中间内容卡片里的同名文字
+            items = self._ocr(img, roi=self._scale_roi((588, int(ref_xy[1] - 24), 82, 48), cr))
+            hit = next((x for x in items if _compact(getattr(x, "text", "")) == tab_key), None)
+            if hit is not None:
+                self._click(hit.center_x, hit.center_y, cr, hwnd, dry_run, f"紫薇宝库左侧菜单「{tab_key}」")
+            else:
+                self._click_ref(ref_xy[0], ref_xy[1], cr, hwnd, dry_run, f"紫薇宝库左侧菜单「{tab_key}」(参考位置)")
+            self._sleep(1.0, dry_run=dry_run, scale=False)
+            im_c, cr_c = self._grab(hwnd)
+            if self._is_ziwei_page(im_c, cr_c):
+                return True
+        return self._is_ziwei_page(*self._grab(hwnd))
+
+    def _zw_lit_chest_center(self, img, cr) -> tuple[int, int] | None:
+        sx, sy = self._sx_sy(cr)
+        rx, ry, rw, rh = self._scale_roi((1045, 255, 80, 75), cr)
+        box = img[max(0, ry):min(img.shape[0], ry + rh), max(0, rx):min(img.shape[1], rx + rw)]
+        if box.size == 0:
+            return None
+        hsv = cv2.cvtColor(box, cv2.COLOR_BGR2HSV)
+        gold_px = int((cv2.inRange(hsv, (12, 100, 165), (42, 255, 255)) > 0).sum())
+        mean_v = float(hsv[:, :, 2].mean())
+        # 实测：点亮发光金宝箱 meanV≈201.6 / gold≈3067；灰蓝宝箱 meanV≈137.8 / gold≈272
+        if mean_v >= 178.0 and gold_px >= int(round(1500 * sx * sy)):
+            cx, cy = self._ref_to_client(1087, 292, cr)
+            return (cx, cy)
+        return None
+
+    def run_ziwei_vault(self, hwnd, dry_run: bool) -> bool:
+        self.log("INFO", "—— 每日签到和领取 · 紫薇宝库（五步只领免费奖励，严禁购买充值） ——")
+
+        def _enter(_h, _d):
+            return self._enter_right_strip_page(hwnd, dry_run, "template_zw", "紫薇宝库", self._is_ziwei_page, "紫薇宝库")
+
+        ok_enter = self._run_timed("回灭星舟主页并进入紫薇宝库", _enter, hwnd, dry_run)
+        if ok_enter:
+            # 第一步：双卡（月卡/永久卡右侧圆形领取，只点精确「领取」文字）
+            def _step1(_h, _d):
+                if not self._zw_click_left_tab(hwnd, dry_run, "双卡", (627, 479)):
+                    self.log("WARN", "未能切到「双卡」标签，跳过双卡步骤")
+                    return
+                total = 0
+                for _ in range(4):
+                    self._check_stop()
+                    im, cr = self._grab(hwnd)
+                    its = self._ocr(im, roi=self._scale_roi((990, 450, 125, 440), cr))
+                    lq = [x for x in its if _compact(getattr(x, "text", "")) == "领取" and self._btn_is_enabled_color(im, int(x.center_x), int(x.center_y))]
+                    lq.sort(key=lambda x: x.center_y)
+                    if not lq:
+                        self.log("INFO", f"双卡页领取检查完成（本次共领取 {total} 张卡奖励，其余未开通/已领的不动）")
+                        return
+                    b = lq[0]
+                    self._click(b.center_x, b.center_y, cr, hwnd, dry_run, "双卡页圆形「领取」按钮")
+                    self._poll_until(hwnd, self._is_reward_overlay, timeout=2.5, dry_run=dry_run, interval=0.18)
+                    self.close_reward_window_fast(hwnd, dry_run, context="紫薇宝库双卡领取奖励窗")
+                    self._sleep(0.3, dry_run=dry_run, scale=False)
+                    total += 1
+
+            self._run_timed("紫薇宝库 1/5：双卡领取", _step1, hwnd, dry_run)
+
+            # 第二步 & 第三步：每日特惠、天命特惠右上角发光金宝箱
+            for idx, tab_key, nice in ((2, "每日特惠", "每日特惠"), (3, "天命特惠", "天命特惠")):
+                def _make_chest_step(k=tab_key, label=nice):
+                    def _run(_h, _d):
+                        ref = dict(self.ZW_LEFT_MENU)[k]
+                        if not self._zw_click_left_tab(hwnd, dry_run, k, ref):
+                            self.log("WARN", f"未能切到「{k}」标签，跳过{label}宝箱")
+                            return
+                        for attempt in range(2):
+                            im, cr = self._grab(hwnd)
+                            pt = self._zw_lit_chest_center(im, cr)
+                            if pt is None:
+                                self.log("INFO", f"{label}右上角当前为灰色宝箱（已领或未解锁），跳过")
+                                return
+                            self._click(pt[0], pt[1], cr, hwnd, dry_run, f"{label}右上角发光金色宝箱")
+                            self._poll_until(hwnd, self._is_reward_overlay, timeout=2.5, dry_run=dry_run, interval=0.18)
+                            self.close_reward_window_fast(hwnd, dry_run, context=f"{label}宝箱奖励弹窗")
+                            self._sleep(0.3, dry_run=dry_run, scale=False)
+                            # 领完通常变灰，最多复核一轮即可
+                            im2, _ = self._grab(hwnd)
+                            if self._zw_lit_chest_center(im2, cr) is None:
+                                self.log("SUCCESS", f"{label}发光宝箱奖励已领取并关闭弹窗")
+                                return
+                    return _run
+
+                self._run_timed(f"紫薇宝库 {idx}/5：{tab_key}发光宝箱", _make_chest_step(), hwnd, dry_run)
+
+            # 第四步 & 第五步：日礼包、周礼包免费「领取」
+            for idx, tab_key in ((4, "日礼包"), (5, "周礼包")):
+                def _make_gift_step(k=tab_key):
+                    def _run(_h, _d):
+                        ref = dict(self.ZW_LEFT_MENU)[k]
+                        if not self._zw_click_left_tab(hwnd, dry_run, k, ref):
+                            self.log("WARN", f"未能切到「{k}」标签，跳过{k}免费奖励")
+                            return
+                        for _ in range(2):
+                            self._check_stop()
+                            im, cr = self._grab(hwnd)
+                            its = self._ocr(im, roi=self._scale_roi((670, 480, 440, 410), cr))
+                            lq = [x for x in its if _compact(getattr(x, "text", "")) == "领取" and self._btn_is_enabled_color(im, int(x.center_x), int(x.center_y))]
+                            if not lq:
+                                self.log("INFO", f"{k}页无「领取」按钮（免费奖励已领过），直接跳过")
+                                return
+                            # 优先免费礼包位 (787,705) 附近的「领取」
+                            rx_c, ry_c = self._ref_to_client(787, 705, cr)
+                            b = min(lq, key=lambda x: (abs(x.center_x - rx_c) + abs(x.center_y - ry_c)))
+                            self._click(b.center_x, b.center_y, cr, hwnd, dry_run, f"{k}免费礼包「领取」按钮")
+                            self._poll_until(hwnd, self._is_reward_overlay, timeout=2.5, dry_run=dry_run, interval=0.18)
+                            self.close_reward_window_fast(hwnd, dry_run, context=f"{k}免费礼包奖励窗")
+                            self._sleep(0.3, dry_run=dry_run, scale=False)
+                    return _run
+
+                self._run_timed(f"紫薇宝库 {idx}/5：{tab_key}免费奖励", _make_gift_step(), hwnd, dry_run)
+        else:
+            self.log("WARN", "未能在右侧竖条定位进入「紫薇宝库」，跳过该小任务")
+
+        def _finish(_h, _d):
+            im, cr = self._grab(hwnd)
+            if not self._is_mxz_main_scene(im, cr):
+                mb = self._back_arrow_match(im, cr)
+                if mb is not None:
+                    self._click(mb.center[0], mb.center[1], cr, hwnd, dry_run, "紫薇宝库左下角「返回」图标回灭星舟主页")
+                else:
+                    self._click_ref(640, 922, cr, hwnd, dry_run, "紫薇宝库左下返回位回灭星舟主页")
+                self._poll_until(hwnd, self._is_mxz_main_scene, timeout=2.8, dry_run=dry_run, interval=0.25)
+            self.ensure_mxz_main(hwnd, dry_run, attempts=3)
+            self.log("SUCCESS", "紫薇宝库子任务结束，已回到灭星舟主页")
+
+        self._run_timed("紫薇宝库收尾回灭星舟主页", _finish, hwnd, dry_run)
         return True
 
 
@@ -3935,6 +4982,56 @@ def run_builtin_task(builtin_key: str, executor, hwnd: int | None, settings: dic
                 runner.step3_collect_yellow_rewards(hwnd, dry_run)
                 runner.ensure_mxz_main(hwnd, dry_run, attempts=2)
                 runner.log("SUCCESS", "「挂机收益领取（红袋 / 底蕴 / 储物袋）」子任务完成，已回到灭星舟主界面")
+            runner._check_stop()
+        except MacroAbort:
+            runner.log("WARN", "任务已被手动停止（F9 / 停止按钮），立即停止后续所有操作与点击")
+            return {"done": 0, "failed": 0, "executed": 0, "aborted": True, "builtin_key": builtin_key}
+        return {"done": 1, "failed": 0, "executed": 1, "builtin_key": builtin_key}
+
+    if builtin_key in ("zm_xiushan", "zm_task", "zm_daily"):
+        runner = _configure_mxz_runner(executor, settings, dry_run, runner=ZongmenDailyRunner(executor))
+        runner._task_key = builtin_key
+        tp_zm = dict(settings.get("task_params") or {})
+        try:
+            xs_cnt = max(0, min(10, int(tp_zm.get("xiushan_count", 3 if builtin_key != "zm_daily" else 3))))
+        except Exception:
+            xs_cnt = 3
+        try:
+            rf_cnt = max(0, min(10, int(tp_zm.get("zm_refresh_count", 1))))
+        except Exception:
+            rf_cnt = 1
+        title = BUILTIN_MAP[builtin_key]["name"]
+        runner.log("INFO", f"========== 开始内置任务：{title} ==========")
+        try:
+            if builtin_key == "zm_xiushan":
+                runner.run_zm_xiushan_daily(hwnd, dry_run, xs_cnt)
+            elif builtin_key == "zm_task":
+                runner.run_zm_task_from_zongmen_daily(hwnd, dry_run, rf_cnt)
+            else:
+                runner.run_zm_xiushan_daily(hwnd, dry_run, xs_cnt)
+                runner.run_zm_task_from_zongmen_daily(hwnd, dry_run, rf_cnt)
+            runner._check_stop()
+        except MacroAbort:
+            runner.log("WARN", "任务已被手动停止（F9 / 停止按钮），立即停止后续所有操作与点击")
+            return {"done": 0, "failed": 0, "executed": 0, "aborted": True, "builtin_key": builtin_key}
+        return {"done": 1, "failed": 0, "executed": 1, "builtin_key": builtin_key}
+
+    if builtin_key in ("sign_changsheng", "sign_yumo", "sign_ziwei", "sign_daily"):
+        runner = _configure_mxz_runner(executor, settings, dry_run, runner=SignInDailyRunner(executor))
+        runner._task_key = builtin_key
+        title = BUILTIN_MAP[builtin_key]["name"]
+        runner.log("INFO", f"========== 开始内置任务：{title} ==========")
+        try:
+            if builtin_key == "sign_changsheng":
+                runner.run_changsheng_signin(hwnd, dry_run)
+            elif builtin_key == "sign_yumo":
+                runner.run_yumo_daily(hwnd, dry_run)
+            elif builtin_key == "sign_ziwei":
+                runner.run_ziwei_vault(hwnd, dry_run)
+            else:
+                runner.run_changsheng_signin(hwnd, dry_run)
+                runner.run_yumo_daily(hwnd, dry_run)
+                runner.run_ziwei_vault(hwnd, dry_run)
             runner._check_stop()
         except MacroAbort:
             runner.log("WARN", "任务已被手动停止（F9 / 停止按钮），立即停止后续所有操作与点击")

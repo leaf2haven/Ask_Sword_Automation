@@ -14,18 +14,20 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 from ..config import save_settings
 from ..drivers.capture import ScreenCapture
 from ..drivers.win32 import find_game_window, get_client_rect, list_visible_windows
 from ..logger import LOG_BUS
 from .qt_utils import MacroRunnerThread
-from .theme import build_qss
+from .theme import build_qss, PALETTES
+from .widgets import ThemeSlider, CardShadowManager
 from .log_panel import RunLogPanel, FloatingLogWindow
 
 
@@ -36,11 +38,13 @@ class _HotkeyBridge(QObject):
 
 
 class MainWindow(QMainWindow):
+    # 堆叠页索引：0=任务，1=批量执行，2=IF/ELSE 条件，3=宏录制，4=设置与须知
     PAGE_TITLES = [
         ("任务", "为单个宏、IF 事件或分组设置一键开关任务，多任务自动排队执行"),
         ("批量执行", "把宏与 IF 事件按分组编排顺序，自定义循环与间隔批量运行"),
         ("IF / ELSE 条件", "管理条件规则事件：根据文字或图片识别结果自动分流或点击"),
         ("宏录制", "录制日常操作步骤并编辑保存为宏文件"),
+        ("设置与须知", "调整窗口大小、日志自动弹出、自愿捐赠与开源须知"),
     ]
 
     def __init__(self) -> None:
@@ -50,8 +54,11 @@ class MainWindow(QMainWindow):
         from ..config import load_settings
 
         self.settings = load_settings()
-        self.setMinimumSize(1080, 680)
-        self.resize(int(self.settings.get("app_window_width", 1220)), int(self.settings.get("app_window_height", 780)))
+        self._ui_theme = str(self.settings.get("ui_theme", "light")) if self.settings.get("ui_theme", "light") in ("dark", "light") else "light"
+        self._card_shadow_mgr = CardShadowManager(self, theme_mode=self._ui_theme)
+        self.setMinimumSize(600, 520)
+        self.resize(int(self.settings.get("app_window_width", 960)), int(self.settings.get("app_window_height", 680)))
+        self._adv_nav_expanded = False
 
         self.capture = ScreenCapture()
         self.bound_hwnd: int = 0
@@ -90,11 +97,14 @@ class MainWindow(QMainWindow):
         # 清掉启动前可能残留的历史计时事件，再恢复上次保存的日志窗口停靠/独立模式
         LOG_BUS.drain_events(10000)
         self._restore_log_window_mode()
+        # 首次打开默认日志处于收起小横条状态（用户手动展开过则按持久化偏好恢复）
+        if self.log_panel._mode in ("docked", "hidden_dock"):
+            self.log_panel.set_body_visible(bool(self.settings.get("log_body_expanded", False)))
         # 恢复上次关闭软件时保存的任务开关状态（TaskPage 已从 tasks.json 读入，这里同步进运行态集合）
         self._task_on = {t["id"] for t in self.task_page.tasks if t.get("enabled", False)}
         self._sync_builtin_runtime_set()
         self.task_page.refresh_runtime()
-        QApplication.instance().setStyleSheet(build_qss("dark"))
+        self.set_ui_theme(self._ui_theme, save=False)
         self._start_hotkey_listener()
 
         self._poll_timer = QTimer(self)
@@ -121,49 +131,101 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ===== 左侧大功能列表导航 =====
+        # ===== 左侧大功能列表导航（极简干净，仅保留品牌、分组与必要绑定控件） =====
+        from .widgets import sticker_label, STICKER_SMALL_SIZE
+
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(200)
+        sidebar.setFixedWidth(192)
         sl = QVBoxLayout(sidebar)
-        sl.setContentsMargins(12, 22, 12, 14)
-        sl.setSpacing(8)
+        sl.setContentsMargins(10, 18, 10, 12)
+        sl.setSpacing(5)
 
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(8, 0, 4, 0)
         brand = QLabel("剑行助手")
         brand.setObjectName("brandTitle")
-        sub_lbl = QLabel("任务 · 批量 · 条件 · 录制")
-        sub_lbl.setObjectName("mutedLabel")
-        sl.addWidget(brand)
-        sl.addWidget(sub_lbl)
-        sl.addSpacing(20)
+        brand_row.addWidget(brand)
+        brand_row.addStretch(1)
+        brand_row.addWidget(sticker_label("嘿嘿.png", STICKER_SMALL_SIZE))
+        sl.addLayout(brand_row)
+        sl.addSpacing(12)
 
-        self.nav_btns: list[QPushButton] = []
-        for i, (title, _desc) in enumerate(self.PAGE_TITLES):
-            b = QPushButton(title)
-            b.setProperty("role", "mainnav")
+        def _section_label(txt: str) -> QLabel:
+            lb = QLabel(txt)
+            lb.setObjectName("navSection")
+            # 纯标识文字，不是按钮也不可点击
+            lb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            lb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            return lb
+
+        def _faint_sep() -> QFrame:
+            holder = QWidget()
+            holder.setStyleSheet("background:transparent;")
+            h = QHBoxLayout(holder)
+            h.setContentsMargins(8, 4, 8, 4)
+            line = QFrame()
+            line.setObjectName("navFaintSep")
+            h.addWidget(line)
+            return holder
+
+        # ---- 重要板块：任务 + 设置与须知 ----
+        sl.addWidget(_section_label("重要"))
+        self.nav_task_btn = QPushButton("任务")
+        self.nav_task_btn.setProperty("role", "mainnav")
+        self.nav_task_btn.setCheckable(True)
+        self.nav_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_task_btn.clicked.connect(lambda _c=False: self.switch_page(0))
+        sl.addWidget(self.nav_task_btn)
+
+        self.nav_settings_btn = QPushButton("设置与须知")
+        self.nav_settings_btn.setProperty("role", "mainnav")
+        self.nav_settings_btn.setCheckable(True)
+        self.nav_settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_settings_btn.clicked.connect(lambda _c=False: self.switch_page(4))
+        sl.addWidget(self.nav_settings_btn)
+
+        # 重要板块与自定义板块之间的淡淡分隔横线
+        sl.addWidget(_faint_sep())
+
+        # ---- 自定义板块：高级自定义（点击展开/收起三个子功能） ----
+        sl.addWidget(_section_label("自定义"))
+        self.nav_adv_btn = QPushButton("▸  高级自定义")
+        self.nav_adv_btn.setProperty("role", "mainnav")
+        self.nav_adv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_adv_btn.setToolTip("点击展开/收起「批量执行、IF / ELSE 条件、宏录制」子功能列表")
+        self.nav_adv_btn.clicked.connect(self.toggle_adv_nav)
+        sl.addWidget(self.nav_adv_btn)
+
+        self.adv_nav_container = QWidget()
+        self.adv_nav_container.setStyleSheet("background:transparent;")
+        adv_l = QVBoxLayout(self.adv_nav_container)
+        adv_l.setContentsMargins(10, 0, 0, 2)
+        adv_l.setSpacing(2)
+
+        self.sub_nav_btns: list[QPushButton] = []
+        for idx, title_txt in ((1, "批量执行"), (2, "IF / ELSE 条件"), (3, "宏录制")):
+            b = QPushButton(title_txt)
+            b.setProperty("subnav", True)
             b.setCheckable(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda _c=False, idx=i: self.switch_page(idx))
-            sl.addWidget(b)
-            self.nav_btns.append(b)
+            b.clicked.connect(lambda _c=False, i=idx: self.switch_page(i))
+            adv_l.addWidget(b)
+            self.sub_nav_btns.append(b)
+        self.adv_nav_container.setVisible(self._adv_nav_expanded)
+        sl.addWidget(self.adv_nav_container)
 
-        sl.addStretch()
+        # 兼容映射：页面索引 → 对应导航按钮；nav_btns 保留为顶层三个导航按钮
+        self._page_nav_btns = {
+            0: self.nav_task_btn,
+            4: self.nav_settings_btn,
+            1: self.sub_nav_btns[0],
+            2: self.sub_nav_btns[1],
+            3: self.sub_nav_btns[2],
+        }
+        self.nav_btns = [self.nav_task_btn, self.nav_settings_btn, self.nav_adv_btn]
 
-        # 左侧运行状态指示灯（灰空闲 / 绿运行 / 黄排队暂停 / 红异常）与当前执行对象显示
-        stat_row = QHBoxLayout()
-        stat_row.setSpacing(8)
-        self.side_lamp = QLabel()
-        self.side_lamp.setFixedSize(16, 16)
-        self.side_lamp.setStyleSheet("background:#475569; border-radius:8px; border:1px solid rgba(255,255,255,0.2);")
-        self.side_status_lbl = QLabel("空闲")
-        self.side_status_lbl.setStyleSheet("font-weight:bold; font-size:14px;")
-        stat_row.addWidget(self.side_lamp)
-        stat_row.addWidget(self.side_status_lbl, 1)
-        sl.addLayout(stat_row)
-        self.side_run_detail = QLabel("当前未在运行")
-        self.side_run_detail.setObjectName("mutedLabel")
-        self.side_run_detail.setWordWrap(True)
-        sl.addWidget(self.side_run_detail)
+        sl.addStretch(1)
 
         line = QFrame()
         line.setObjectName("lineSep")
@@ -186,18 +248,22 @@ class MainWindow(QMainWindow):
         wrow.addWidget(b_bind_game)
         sl.addLayout(wrow)
 
-        self.lbl_bound = QLabel("未绑定窗口")
-        self.lbl_bound.setObjectName("mutedLabel")
-        self.lbl_bound.setWordWrap(True)
-        sl.addWidget(self.lbl_bound)
-
         self.win_combo.activated.connect(lambda _i: self._bind_combo_selected())
 
-        b_stop_side = QPushButton("■ 紧急停止 (F9)")
-        b_stop_side.setProperty("role", "danger")
-        b_stop_side.setMinimumHeight(38)
-        b_stop_side.clicked.connect(self.stop_run)
-        sl.addWidget(b_stop_side)
+        # 左下角主题切换滑条：左=炫黑主题，右=透白主题（自动保存重启记忆）
+        sl.addSpacing(4)
+        theme_sep = QFrame()
+        theme_sep.setObjectName("lineSep")
+        sl.addWidget(theme_sep)
+        th_wrap = QHBoxLayout()
+        th_wrap.setContentsMargins(0, 2, 0, 0)
+        self.theme_slider = ThemeSlider(checked=(self._ui_theme == "light"))
+        self.theme_slider.set_theme_mode(self._ui_theme)
+        self.theme_slider.toggled.connect(lambda on: self.set_ui_theme("light" if on else "dark", save=True))
+        th_wrap.addStretch(1)
+        th_wrap.addWidget(self.theme_slider)
+        th_wrap.addStretch(1)
+        sl.addLayout(th_wrap)
         root.addWidget(sidebar)
 
         # ===== 右侧内容区 =====
@@ -217,10 +283,15 @@ class MainWindow(QMainWindow):
         self.page_title_lbl.setStyleSheet("font-size:19px; font-weight:bold;")
         self.page_sub_lbl = QLabel("")
         self.page_sub_lbl.setObjectName("mutedLabel")
+        self.page_sub_lbl.setMinimumWidth(0)
+        self.page_sub_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hv.addWidget(self.page_title_lbl)
         hv.addWidget(self.page_sub_lbl)
-        hl.addLayout(hv)
-        hl.addStretch()
+        hv_wrap = QWidget()
+        hv_wrap.setMinimumWidth(0)
+        hv_wrap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        hv_wrap.setLayout(hv)
+        hl.addWidget(hv_wrap, 1)
 
         self.status_label = QLabel("空闲")
         self.status_label.setStyleSheet("font-weight:bold; font-size:14px; color:#38bdf8;")
@@ -230,26 +301,30 @@ class MainWindow(QMainWindow):
         hl.addWidget(b_pause)
         rl.addWidget(header)
 
-        # 四大功能页面（顺序：任务 / 批量执行 / IF·ELSE 条件 / 宏录制）
+        # 页面堆叠顺序：0=任务 / 1=批量执行 / 2=IF·ELSE 条件 / 3=宏录制 / 4=设置与须知
         self.stack = QStackedWidget()
         from .pages.task_page import TaskPage
         from .pages.record_page import RecordPage
         from .pages.batch_page import BatchPage
         from .pages.ifelse_page import IfElsePage
+        from .pages.settings_page import SettingsPage
 
         self.batch_page = BatchPage(self)
         self.ifelse_page = IfElsePage(self)
         self.record_page = RecordPage(self)
         self.task_page = TaskPage(self)
+        self.settings_page = SettingsPage(self)
         self.stack.addWidget(self.task_page)
         self.stack.addWidget(self.batch_page)
         self.stack.addWidget(self.ifelse_page)
         self.stack.addWidget(self.record_page)
+        self.stack.addWidget(self.settings_page)
         rl.addWidget(self.stack, 1)
 
         # 底部运行日志区：同一实例可停靠在此处，也可弹出为独立置顶悬浮窗
         self._bottom_log_host = QWidget()
-        self._bottom_log_host.setStyleSheet("background:#1f2023;")
+        self._bottom_log_host.setObjectName("bottomLogHost")
+        self._bottom_log_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.log_dock_layout = QVBoxLayout(self._bottom_log_host)
         self.log_dock_layout.setContentsMargins(0, 0, 0, 0)
         self.log_dock_layout.setSpacing(0)
@@ -259,13 +334,7 @@ class MainWindow(QMainWindow):
 
         # 日志独立/隐藏时，底部保留一条极简恢复工具条（避免窗口隐藏后找不回来）
         self._log_placeholder = QFrame()
-        self._log_placeholder.setStyleSheet(
-            "QFrame { background:#25262a; border-top:1px solid #3a3c42; }"
-            "QLabel { background:transparent; color:#a8a8a8; font-size:12px; }"
-            "QPushButton { background:#2b2c30; border:1px solid #3a3c42; border-radius:4px; "
-            "padding:2px 10px; font-size:12px; font-weight:normal; min-height:22px; }"
-            "QPushButton:hover { background:#35363b; }"
-        )
+        self._log_placeholder.setObjectName("logPlaceholder")
         ph_l = QHBoxLayout(self._log_placeholder)
         ph_l.setContentsMargins(14, 4, 14, 4)
         ph_l.setSpacing(8)
@@ -287,14 +356,109 @@ class MainWindow(QMainWindow):
         self.float_log_win = FloatingLogWindow(self)
 
         root.addWidget(right, 1)
+        self.apply_theme_inline_styles()
+
+    # ---------- 主题切换与卡片注册 ----------
+    def set_ui_theme(self, mode: str, save: bool = True) -> None:
+        mode = mode if mode in ("dark", "light") else "dark"
+        self._ui_theme = mode
+        self.settings["ui_theme"] = mode
+        app = QApplication.instance()
+        if app is not None:
+            p0 = PALETTES[mode]
+            pal = QPalette()
+            pal.setColor(QPalette.ColorRole.Window, QColor(p0["bg"]))
+            pal.setColor(QPalette.ColorRole.WindowText, QColor(p0["text"]))
+            pal.setColor(QPalette.ColorRole.Base, QColor(p0["input_bg"]))
+            pal.setColor(QPalette.ColorRole.AlternateBase, QColor(p0["card_alt"]))
+            pal.setColor(QPalette.ColorRole.Text, QColor(p0["text"]))
+            pal.setColor(QPalette.ColorRole.Button, QColor(p0["card_alt"]))
+            pal.setColor(QPalette.ColorRole.ButtonText, QColor(p0["text"]))
+            pal.setColor(QPalette.ColorRole.Highlight, QColor(p0["select"]))
+            pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+            pal.setColor(QPalette.ColorRole.Link, QColor(p0["accent"]))
+            pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(p0["card"]))
+            pal.setColor(QPalette.ColorRole.ToolTipText, QColor(p0["text"]))
+            pal.setColor(QPalette.ColorRole.Mid, QColor(p0["border"]))
+            app.setPalette(pal)
+            app.setStyleSheet(build_qss(mode))
+        self._card_shadow_mgr.set_theme_mode(mode)
+        if hasattr(self, "theme_slider"):
+            self.theme_slider.setChecked(mode == "light")
+            self.theme_slider.set_theme_mode(mode)
+        self.apply_theme_inline_styles()
+        if save:
+            try:
+                save_settings(self.settings)
+            except Exception:
+                pass
+
+    def apply_theme_inline_styles(self) -> None:
+        p = PALETTES.get(self._ui_theme, PALETTES["dark"])
+        if hasattr(self, "_bottom_log_host"):
+            self._bottom_log_host.setStyleSheet(f"#bottomLogHost {{ background:{p['card']}; border-top:1px solid {p['border']}; }}")
+        if hasattr(self, "_log_placeholder"):
+            self._log_placeholder.setStyleSheet(
+                f"QFrame#logPlaceholder {{ background:{p['sidebar']}; border-top:1px solid {p['border']}; }}"
+                f"QFrame#logPlaceholder QLabel {{ background:transparent; color:{p['muted']}; font-size:12px; }}"
+                f"QFrame#logPlaceholder QPushButton {{ background:{p['card']}; border:1px solid {p['border']}; border-radius:6px; "
+                f"padding:2px 10px; font-size:12px; font-weight:normal; min-height:22px; color:{p['text']}; }}"
+                f"QFrame#logPlaceholder QPushButton:hover {{ background:{p['btn_hover']}; }}"
+            )
+        if hasattr(self, "log_panel"):
+            self.log_panel.apply_theme(self._ui_theme)
+        if hasattr(self, "float_log_win") and self.float_log_win is not None:
+            self.float_log_win.apply_theme(self._ui_theme)
+        for page_attr in ("task_page", "batch_page", "ifelse_page", "record_page", "settings_page"):
+            page = getattr(self, page_attr, None)
+            if page is not None and hasattr(page, "apply_theme"):
+                try:
+                    page.apply_theme(self._ui_theme)
+                except Exception:
+                    pass
+    def register_card_widget(self, w: QWidget) -> None:
+        if hasattr(self, "_card_shadow_mgr") and self._card_shadow_mgr is not None:
+            self._card_shadow_mgr.register(w)
+
+    def toggle_adv_nav(self) -> None:
+        self.set_adv_nav_expanded(not self._adv_nav_expanded)
+
+    def set_adv_nav_expanded(self, on: bool) -> None:
+        self._adv_nav_expanded = bool(on)
+        self.adv_nav_container.setVisible(self._adv_nav_expanded)
+        self.nav_adv_btn.setText("▾  高级自定义" if self._adv_nav_expanded else "▸  高级自定义")
 
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        for i, b in enumerate(self.nav_btns):
-            b.setChecked(i == index)
+        # 切换到高级自定义下的页面时自动确保下拉列表展开；切到其它页面绝不自动收起，只能再点高级自定义收起
+        if index in (1, 2, 3) and not self._adv_nav_expanded:
+            self.set_adv_nav_expanded(True)
+        for idx, b in self._page_nav_btns.items():
+            b.setChecked(idx == index)
+        self.nav_adv_btn.setProperty("childActive", index in (1, 2, 3))
+        st = self.nav_adv_btn.style()
+        st.unpolish(self.nav_adv_btn)
+        st.polish(self.nav_adv_btn)
         title, desc = self.PAGE_TITLES[index]
         self.page_title_lbl.setText(title)
         self.page_sub_lbl.setText(desc)
+
+    def _maybe_pop_log_for_run(self) -> None:
+        """「点击一键执行时弹出日志窗口」开关开启时：运行前自动展开底部日志，若被隐藏则恢复显示。"""
+        if not bool(self.settings.get("auto_pop_log_on_run", True)):
+            return
+        lp = self.log_panel
+        mode = lp._mode
+        if mode in ("hidden_dock", "hidden_float"):
+            self._on_placeholder_show()  # 内部按停靠/悬浮模式恢复显示并展开主体
+        elif lp.parentWidget() is self.float_log_win:
+            self.show_log_float(persist=False)
+            lp.set_body_visible(True)
+        else:
+            self._bottom_log_host.setVisible(True)
+            lp.setVisible(True)
+            lp.set_body_visible(True)
+        self._refresh_log_placeholder()
 
     def _toggle_log(self) -> None:
         self.log_panel.toggle_body()
@@ -310,6 +474,7 @@ class MainWindow(QMainWindow):
             if m == "floating" and not self.float_log_win.isMinimized():
                 self.settings["log_float_geometry"] = self.float_log_win.geometry_list()
                 self.settings["log_float_size"] = [int(self.float_log_win.width()), int(self.float_log_win.height())]
+            self.settings["log_body_expanded"] = bool(self.log_panel._body_visible)
             save_settings(self.settings)
         except Exception:
             pass
@@ -572,14 +737,15 @@ class MainWindow(QMainWindow):
         return True
 
     def _refresh_bound_label(self) -> None:
+        # 句柄与客户区尺寸不再以侧栏小字展示，只放在下拉框悬停提示里供需要时查看
         cr = get_client_rect(self.bound_hwnd) if self.bound_hwnd > 0 else None
         if cr is not None:
-            min_s = "\n当前最小化（预览时自动后台恢复）" if cr.is_minimized else ""
-            self.lbl_bound.setText(f"句柄 {cr.hwnd}\n客户区 {cr.width}×{cr.height}{min_s}")
+            min_s = "（当前最小化）" if cr.is_minimized else ""
+            self.win_combo.setToolTip(f"已绑定句柄：{cr.hwnd}\n客户区尺寸：{cr.width}×{cr.height}{min_s}")
         elif self.bound_hwnd == -1:
-            self.lbl_bound.setText("全屏测试模式")
+            self.win_combo.setToolTip("当前为全屏测试模式")
         else:
-            self.lbl_bound.setText("未绑定窗口")
+            self.win_combo.setToolTip("尚未绑定游戏窗口，可点击「绑定游戏」自动识别")
 
     def capture_current(self):
         if self.bound_hwnd == -1:
@@ -747,6 +913,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, "log_panel"):
                 self.log_panel.batch_reset()
             LOG_BUS.info(f"===== 一键执行：共 {added} 个任务进入队列，开始逐个执行 =====")
+        self._maybe_pop_log_for_run()
         self._pump_task_queue()
         self.task_page.refresh_runtime()
 
@@ -896,6 +1063,8 @@ class MainWindow(QMainWindow):
         if self._batch_t0 is None and builtin_key is None:
             self._batch_t0 = time.perf_counter()
             self._batch_last_s = 0.0
+        if not quiet:
+            self._maybe_pop_log_for_run()
         self.runner_thread.start()
         self._sync_float_input_mode(force=True)
         tag = "试运行（不点击鼠标）" if dry_run else ("任务执行" if origin and origin.get("kind") == "task" else "批量执行")
@@ -1051,41 +1220,12 @@ class MainWindow(QMainWindow):
         elif self.lbl_run_info.text():
             self.lbl_run_info.setText("")
 
-        # 左侧状态灯与当前执行对象详情
-        lamp_color = "#475569"
-        status_txt = "空闲"
-        detail_lines = []
+        # 侧栏已移除运行状态小字与状态灯，右上角状态栏在运行/暂停时实时刷新文字
         if self.is_running() and self.runner_thread is not None:
             ex = self.runner_thread.executor
-            info = ex.progress_info
-            origin_name = info.get("origin_name") or (self._run_origin or {}).get("name", "")
-            is_task = bool(origin_name and ((self._run_origin or {}).get("kind") == "task"))
-            if ex.is_paused:
-                lamp_color, status_txt = "#f59e0b", "已暂停 (F12)"
-            else:
-                lamp_color, status_txt = "#22c55e", ("任务运行中" if is_task else "批量执行中")
-            if origin_name:
-                detail_lines.append(f"任务：{origin_name}")
-            if info.get("group_name"):
-                detail_lines.append(f"组：{info['group_name']}")
-            if info.get("macro_name"):
-                detail_lines.append(f"宏：{info['macro_name']}")
-            if not detail_lines:
-                detail_lines.append("正在执行宏步骤…")
-        elif self._task_queue:
-            lamp_color, status_txt = "#f59e0b", "任务排队中"
-            detail_lines = [f"等待执行 {len(self._task_queue)} 个任务"]
-        elif self._run_failed_global:
-            lamp_color, status_txt = "#ef4444", "上次运行有失败"
-            detail_lines = ["可点任务开关重新运行"]
-        else:
-            detail_lines = ["当前未在运行"]
-
-        if self._side_lamp_cache != lamp_color:
-            self.side_lamp.setStyleSheet(f"background:{lamp_color}; border-radius:8px; border:1px solid rgba(255,255,255,0.2);")
-            self._side_lamp_cache = lamp_color
-        self.side_status_lbl.setText(status_txt)
-        self.side_run_detail.setText("\n".join(detail_lines[:4]))
+            paused = "【已暂停】" if ex.is_paused else ""
+            origin_name = ex.progress_info.get("origin_name") or (self._run_origin or {}).get("name", "")
+            self.status_label.setText(f"{paused}{'任务运行中：' + origin_name if origin_name else '正在执行…'}")
         self.task_page.refresh_runtime()
 
     # ---------- 全局录制与热键 ----------

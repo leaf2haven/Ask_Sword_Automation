@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from .theme import PALETTES
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -74,6 +75,8 @@ class RunLogPanel(QWidget):
     def __init__(self, controller, parent=None) -> None:
         super().__init__(parent)
         self.ctx = controller
+        self.setObjectName("logPanelRoot")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._mode = "docked"  # docked / floating / hidden_float / hidden_dock
         self._body_visible = True
         self._task_rows: dict[int, QTreeWidgetItem] = {}
@@ -81,6 +84,8 @@ class RunLogPanel(QWidget):
         self._summary_rows: dict[int, QTreeWidgetItem] = {}
         self._active_seq: int | None = None
         self._steps_expanded = True
+        self._ui_mode = "dark"
+        self._last_end_status = ""
 
         settings = getattr(controller, "settings", {}) or {}
         root = QVBoxLayout(self)
@@ -99,7 +104,14 @@ class RunLogPanel(QWidget):
         self.lbl_total_time.setStyleSheet("color:#60cdff; font-weight:bold; font-size:15px; background:transparent;")
         top.addWidget(cap)
         top.addWidget(self.lbl_total_time)
+        # 计时器右侧：当前任务状态圆形指示灯（正在执行亮绿色圆灯，悬停显示详细状态文字；不占顶栏文字宽度）
+        self.task_state_dot = QLabel()
+        self.task_state_dot.setFixedSize(14, 14)
+        top.addSpacing(3)
+        top.addWidget(self.task_state_dot)
         top.addStretch(1)
+        self._badge_text = "空闲"
+        self._set_task_badge("空闲", "#64748b")
 
         self.b_toggle_tasks = QPushButton("用时 ▾")
         self.b_toggle_tasks.setCheckable(True)
@@ -355,44 +367,119 @@ class RunLogPanel(QWidget):
         self.step_tree.setColumnWidth(1, 74)
         self._refresh_mode_buttons()
 
+    def _set_task_badge(self, text: str, color: str) -> None:
+        self._badge_text = text
+        ring = "#86efac" if (text == "运行" and self._ui_mode == "dark") else color
+        self.task_state_dot.setStyleSheet(f"background:{color}; border-radius:7px; border:2px solid {ring};")
+        self.task_state_dot.setToolTip(f"当前任务状态：{text}（绿灯=正在执行 / 蓝灯=已完成 / 黄灯=已停止 / 红灯=失败 / 灰灯=空闲）")
+
+    def _apply_badge_state(self, is_running: bool) -> None:
+        if is_running:
+            self._set_task_badge("运行", "#22c55e")
+            return
+        st = self._last_end_status
+        if st == "已完成":
+            self._set_task_badge("完成", "#38bdf8")
+        elif "停止" in st:
+            self._set_task_badge("停止", "#f59e0b")
+        elif st == "失败":
+            self._set_task_badge("失败", "#ef4444")
+        else:
+            self._set_task_badge("空闲", "#64748b")
+
     # ---------- 样式小工具 ----------
     @staticmethod
-    def _style_subtle_btn(b: QPushButton) -> None:
+    def _style_subtle_btn(b: QPushButton, mode: str = "dark") -> None:
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setMinimumHeight(26)
+        p = PALETTES.get(mode, PALETTES["dark"])
+        sel_bg = "#0f3a52" if mode == "dark" else "#e0f0ff"
         b.setStyleSheet(
-            "QPushButton { background:#2b2c30; border:1px solid #3a3c42; border-radius:4px; "
-            "padding:2px 8px; font-size:12px; font-weight:normal; color:#e8e8e8; }"
-            "QPushButton:hover { background:#35363b; border-color:#50525a; }"
-            "QPushButton:pressed { background:#26272b; }"
-            "QPushButton:checked { background:#0f3a52; border-color:#60cdff; color:#60cdff; }"
-            "QPushButton:disabled { color:#6b7280; background:#26272b; border-color:#33353b; }"
+            f"QPushButton {{ background:{p['card_alt']}; border:1px solid {p['border']}; border-radius:5px; "
+            f"padding:2px 6px; font-size:12px; font-weight:normal; color:{p['text']}; }}"
+            f"QPushButton:hover {{ background:{p['btn_hover']}; border-color:{p['btn_hover_border']}; }}"
+            f"QPushButton:pressed {{ background:{p['bg']}; }}"
+            f"QPushButton:checked {{ background:{sel_bg}; border-color:{p['accent']}; color:{p['accent']}; }}"
+            f"QPushButton:disabled {{ color:{p['muted']}; background:{p['card_alt']}; border-color:{p['border']}; }}"
         )
 
     @staticmethod
-    def _style_tree(t: QTreeWidget) -> None:
+    def _style_tree(t: QTreeWidget, mode: str = "dark") -> None:
+        p = PALETTES.get(mode, PALETTES["dark"])
         t.setStyleSheet(
-            "QTreeWidget { background:#202124; border:1px solid #33353b; border-radius:6px; "
-            "font-size:12px; color:#e8e8e8; outline:none; }"
+            f"QTreeWidget {{ background:{p['input_bg']}; border:1px solid {p['border']}; border-radius:6px; "
+            f"font-size:12px; color:{p['text']}; outline:none; }}"
             "QTreeWidget::item { padding:3px 4px; min-height:20px; border:none; }"
-            "QTreeWidget::item:hover { background:#2b2c30; }"
-            "QTreeWidget::item:selected { background:#173a52; color:#ffffff; }"
+            f"QTreeWidget::item:hover {{ background:{p['card_alt']}; }}"
+            f"QTreeWidget::item:selected {{ background:{p['select']}; color:#ffffff; }}"
             "QTreeWidget::branch { background:transparent; }"
-            "QHeaderView::section { background:#25262a; color:#a8a8a8; border:none; "
-            "border-bottom:1px solid #33353b; padding:4px 6px; font-weight:normal; font-size:12px; }"
+            f"QHeaderView::section {{ background:{p['card_alt']}; color:{p['muted']}; border:none; "
+            f"border-bottom:1px solid {p['border']}; padding:4px 6px; font-weight:normal; font-size:12px; }}"
         )
 
+    def apply_theme(self, mode: str) -> None:
+        """切换深/浅主题时同步面板内联样式，避免浅色模式下残留深色块或浅灰字。"""
+        self._ui_mode = mode if mode in ("dark", "light") else "dark"
+        p = PALETTES[self._ui_mode]
+        self.setStyleSheet(f"#logPanelRoot {{ background:{p['card']}; }}")
+        if hasattr(self, "stack"):
+            self.stack.setStyleSheet("background:transparent;")
+        # 顶栏文字颜色
+        self.lbl_total_time.setStyleSheet(f"color:{p['accent']}; font-weight:bold; font-size:15px; background:transparent;")
+        self.lbl_active_task.setStyleSheet(f"color:{p['accent']}; font-size:12px; background:transparent;")
+        self.lbl_run_info.setStyleSheet(f"color:{p['muted']}; font-size:12px; background:transparent;")
+        self.w_substatus.setStyleSheet("background:transparent;")
+        self.w_win_settings.setStyleSheet(f"QFrame#logWinSettings {{ background:{p['card_alt']}; border:1px solid {p['border']}; border-radius:8px; }} QLabel {{ background:transparent; font-size:12px; color:{p['text']}; }}")
+        for b in (self.b_toggle_tasks, self.b_pop, self.b_toggle_log, self.b_settings, self.b_view_steps, self.b_view_raw, self.b_expand_steps, self.b_clear):
+            self._style_subtle_btn(b, self._ui_mode)
+        for b in self.w_win_settings.findChildren(QPushButton):
+            self._style_subtle_btn(b, self._ui_mode)
+        self._style_tree(self.w_task_times, self._ui_mode)
+        self._style_tree(self.step_tree, self._ui_mode)
+        # 重刷当前状态灯颜色（保留圆灯尺寸不变撑宽顶栏）
+        cur_col = "#22c55e" if self._active_seq is not None else ("#38bdf8" if self._badge_text == "完成" else ("#f59e0b" if self._badge_text == "停止" else ("#ef4444" if self._badge_text == "失败" else "#64748b")))
+        self._set_task_badge(self._badge_text, cur_col)
+        # 顶栏「总用时」标签颜色
+        for lbl in self.findChildren(QLabel):
+            if lbl.text() == "总用时":
+                lbl.setStyleSheet(f"color:{p['muted']}; font-size:12px; background:transparent;")
+
     # ---------- 模式与按钮状态 ----------
+    def _apply_height_constraints(self) -> None:
+        """根据展开/收起状态设置高度约束：收起时去掉 180px 最小高度限制，压缩成仅保留顶栏的小横条。"""
+        is_docked = self._mode in ("docked", "hidden_dock")
+        settings_open = bool(hasattr(self, "b_settings") and self.b_settings.isChecked())
+        if self._body_visible or settings_open:
+            self.setMaximumHeight(16777215)
+            if settings_open and not self._body_visible:
+                self.setMinimumHeight(260 if not is_docked else 210)
+                self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum if is_docked else QSizePolicy.Policy.Expanding)
+            elif is_docked:
+                # 停靠模式按内容最小高度自适应，绝不硬压高度导致子控件重叠；主内容区内部自带滚动
+                self.setMinimumHeight(180)
+                self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            else:
+                self.setMinimumHeight(120)
+                self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        else:
+            self.setMinimumHeight(0)
+            # 顶部横条约 44px（运行中若显示子状态行约 64px），用 Maximum 策略让宿主高度随 sizeHint 收缩，不再残留大片空白
+            self.setMaximumHeight(68)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.updateGeometry()
+        pw = self.parentWidget()
+        if pw is not None and pw.objectName() == "bottomLogHost":
+            pw.updateGeometry()
+            pw.setMinimumHeight(0)
+            if not self._body_visible and not settings_open:
+                pw.setMaximumHeight(68)
+            else:
+                pw.setMaximumHeight(16777215)
+            pw.adjustSize()
+
     def set_mode(self, mode: str) -> None:
         self._mode = mode
-        self.setMaximumHeight(16777215)
-        if mode in ("docked", "hidden_dock"):
-            # 停靠模式按内容最小高度自适应，绝不硬压高度导致子控件重叠；主内容区内部自带滚动
-            self.setMinimumHeight(180)
-            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        else:
-            self.setMinimumHeight(200)
-            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._apply_height_constraints()
         self.step_tree.setColumnWidth(1, 74)
         self._refresh_mode_buttons()
 
@@ -415,6 +502,7 @@ class RunLogPanel(QWidget):
             self.w_win_settings.setVisible(False)
             self.w_body.setVisible(self._body_visible)
             self.step_tree.setColumnWidth(1, 74)
+        self._apply_height_constraints()
 
     def _on_task_list_toggled(self, on: bool) -> None:
         if on and self.b_settings.isChecked():
@@ -435,6 +523,15 @@ class RunLogPanel(QWidget):
         self._body_visible = bool(on)
         self.w_body.setVisible(self._body_visible)
         self.b_toggle_log.setText("收起" if self._body_visible else "展开")
+        self._apply_height_constraints()
+        # 独立悬浮窗收起时也把悬浮窗压成小横条，展开时恢复合适高度
+        if self._mode == "floating":
+            pw = self.parentWidget()
+            if pw is not None and pw.objectName() == "floatLogRoot":
+                if not self._body_visible and not self.b_settings.isChecked():
+                    QTimer.singleShot(0, lambda w=pw: w.resize(w.width(), max(54, self.sizeHint().height() + 4)))
+                else:
+                    QTimer.singleShot(0, lambda w=pw: w.resize(w.width(), max(w.height(), 280)))
 
     def _switch_view(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)
@@ -470,6 +567,8 @@ class RunLogPanel(QWidget):
         self.b_expand_steps.setText("展开")
         self.lbl_total_time.setText("00:00.0")
         self.lbl_active_task.setText("空闲")
+        self._last_end_status = ""
+        self._set_task_badge("空闲", "#64748b")
         self.b_toggle_tasks.setText("用时 ▾")
         self.w_substatus.setVisible(False)
 
@@ -498,6 +597,8 @@ class RunLogPanel(QWidget):
         self._summary_rows[seq] = srow
         self._task_meta[seq] = {"key": task_key, "name": name, "state": "running", "dur": 0.0}
         self._active_seq = seq
+        self._last_end_status = ""
+        self._set_task_badge("运行", "#22c55e")
         self.b_toggle_tasks.setText(f"用时({len(self._summary_rows)}) ▴" if self.b_toggle_tasks.isChecked() else "用时 ▾")
         self.w_substatus.setVisible(True)
 
@@ -510,7 +611,7 @@ class RunLogPanel(QWidget):
         if item is not None:
             item.setText(1, f"{dur_s:.2f}s")
             item.setText(2, status)
-            color = "#22c55e" if status == "已完成" else ("#f59e0b" if "停止" in status else "#ef4444")
+            color = "#22c55e" if status == "完成" else ("#f59e0b" if "停止" in status else "#ef4444")
             item.setForeground(2, QColor(color))
             # 任务完成后自动收起步骤，保持列表精简；点击左侧箭头即可展开看每一步
             item.setExpanded(False)
@@ -521,6 +622,11 @@ class RunLogPanel(QWidget):
             srow.setText(2, status)
         if self._active_seq == seq:
             self._active_seq = None
+        self._last_end_status = status
+        # 若无其它正在执行的任务，立即切换状态灯到完成/停止/失败状态
+        any_running = any(m.get("state") == "running" for m in self._task_meta.values())
+        if not any_running:
+            self._apply_badge_state(False)
 
     def step_finished(self, ev: dict) -> None:
         if ev.get("type") != "step_end":
@@ -575,10 +681,11 @@ class RunLogPanel(QWidget):
     def tick_clock(self, total_s: float, active_name: str, active_s: float | None, is_running: bool) -> None:
         self.lbl_total_time.setText(_fmt_clock(total_s))
         if is_running and active_name:
-            self.lbl_active_task.setText("运行中")
+            self.lbl_active_task.setText("运行")
         else:
             self.lbl_active_task.setText("")
         self.w_substatus.setVisible(bool(is_running or self.lbl_run_info.text()))
+        self._apply_badge_state(is_running)
         if self._active_seq is not None and active_s is not None:
             meta = self._task_meta.get(self._active_seq)
             if meta is not None and meta["state"] == "running":
@@ -623,6 +730,10 @@ class FloatingLogWindow(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
+
+    def apply_theme(self, mode: str) -> None:
+        bg = PALETTES.get(mode, PALETTES["dark"])["card"]
+        self.setStyleSheet(f"#floatLogRoot {{ background:{bg}; }}")
 
     def set_content(self, w: QWidget) -> None:
         lay = self.layout()

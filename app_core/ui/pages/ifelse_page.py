@@ -45,7 +45,8 @@ from ...engine.models import (
 from ...vision.ocr import OCR_SERVICE
 from ..canvas import PreviewCanvas
 from ..qt_utils import FunctionThread
-from ..widgets import sep, sub, title
+from ..theme import PALETTES
+from ..widgets import panel_card, STICKER_SMALL_SIZE, sep, sticker_label, sub, title
 
 ROLE_RULE_NAME = Qt.ItemDataRole.UserRole
 MAX_UI_NEST_DEPTH = 2  # 外层 IF 之下最多再在 UI 嵌套 2 层 IF（合计最多 3 层 IF，防止界面无限套娃）
@@ -434,6 +435,7 @@ class IfElsePage(QWidget):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self._ui_mode = getattr(ctx, "_ui_theme", "dark") if getattr(ctx, "_ui_theme", "dark") in ("dark", "light") else "dark"
         self._loaded_name: str | None = None
         self._loaded_path: Path | None = None
         self._loading = False
@@ -455,14 +457,18 @@ class IfElsePage(QWidget):
         self.page_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         page_w = QWidget()
+        page_w.setMinimumWidth(0)
         ll = QVBoxLayout(page_w)
-        ll.setContentsMargins(28, 18, 28, 24)
-        ll.setSpacing(10)
+        ll.setContentsMargins(22, 14, 22, 20)
+        ll.setSpacing(12)
 
-        # ① IF 规则事件列表（一条一条整行排列）
+        # ① IF 规则事件列表（倒角圆角面板框住）
+        card_rules = panel_card(margins=(16, 14, 16, 14), spacing=10)
+        cr_l = card_rules.layout()
         s1_head = QHBoxLayout()
         s1_head.setSpacing(8)
         s1_head.addWidget(title("IF 规则事件"))
+        s1_head.addWidget(sticker_label("嘿嘿.png", STICKER_SMALL_SIZE))
         s1_head.addStretch()
         self.lbl_rule_count = QLabel("共 0 条 IF 规则")
         self.lbl_rule_count.setObjectName("mutedLabel")
@@ -482,34 +488,36 @@ class IfElsePage(QWidget):
         s1_head.addWidget(b_new)
         s1_head.addWidget(b_del)
         s1_head.addWidget(b_ref)
-        ll.addLayout(s1_head)
+        cr_l.addLayout(s1_head)
 
         tip = _fit_label(QLabel("每条 IF 规则都是独立事件，可放进批量执行。单击下面任意一条，就在下方编辑区载入修改（只动内存）。"))
         tip.setObjectName("mutedLabel")
-        ll.addWidget(tip)
+        cr_l.addWidget(tip)
 
         self.rule_list = QListWidget()
         self.rule_list.setMinimumWidth(0)
+        self.rule_list.setAlternatingRowColors(True)
         self.rule_list.setMinimumHeight(90)
         self.rule_list.setMaximumHeight(158)
         self.rule_list.itemClicked.connect(self._on_rule_item_clicked)
-        ll.addWidget(self.rule_list)
-        ll.addWidget(sep())
+        cr_l.addWidget(self.rule_list)
+        ll.addWidget(card_rules)
 
-        # ② 编辑当前规则条件与保存
+        # ② 编辑当前规则条件与保存（倒角圆角面板框住名称、触发条件与测试参数）
+        card_edit = panel_card(margins=(16, 14, 16, 14), spacing=10)
+        ce_l = card_edit.layout()
         s2_head = QHBoxLayout()
         s2_head.setSpacing(12)
         s2_head.addWidget(title("编辑 IF 事件"))
         self.lbl_editing = _fit_label(QLabel(""))
-        self.lbl_editing.setStyleSheet("font-size:14px; font-weight:bold; color:#38bdf8;")
         s2_head.addWidget(self.lbl_editing, 1)
-        ll.addLayout(s2_head)
+        ce_l.addLayout(s2_head)
 
         nrow = QHBoxLayout()
         nrow.setSpacing(10)
         nrow.addWidget(QLabel("规则名称:"))
         self.ed_name = QLineEdit()
-        self.ed_name.setMinimumWidth(180)
+        self.ed_name.setMinimumWidth(120)
         self.ed_name.setMaximumWidth(460)
         self.ed_name.setMinimumHeight(34)
         self.ed_name.textChanged.connect(self._update_editing_label)
@@ -517,35 +525,38 @@ class IfElsePage(QWidget):
         nrow.addStretch(1)
         b_save = QPushButton("保存 IF 规则")
         b_save.setProperty("role", "primary")
-        b_save.setMinimumSize(150, 38)
+        b_save.setMinimumSize(140, 38)
         b_save.clicked.connect(self.save_rule)
         b_add_batch = QPushButton("保存并加入队列")
-        b_add_batch.setMinimumSize(170, 38)
+        b_add_batch.setMinimumSize(150, 38)
         b_add_batch.setToolTip("先保存这条 IF 规则，再把它作为事件追加到「批量执行」当前分组末尾")
         b_add_batch.clicked.connect(self.save_and_enqueue)
         nrow.addWidget(b_save)
         nrow.addWidget(b_add_batch)
-        ll.addLayout(nrow)
+        ce_l.addLayout(nrow)
+        ce_l.addWidget(sep())
 
-        ll.addWidget(sub("IF · 触发条件", "#38bdf8"))
+        ce_l.addWidget(sub("IF · 触发条件"))
         self.cond_root = _CondFields()
         w_cond_wrap = QWidget()
-        w_cond_wrap.setMaximumWidth(760)
+        w_cond_wrap.setMinimumWidth(0)
+        w_cond_wrap.setMaximumWidth(820)
+        w_cond_wrap.setStyleSheet("background: transparent; border: none;")
         cw = QHBoxLayout(w_cond_wrap)
         cw.setContentsMargins(0, 0, 0, 0)
         cw.addWidget(self.cond_root)
         cw.addStretch(1)
-        ll.addWidget(w_cond_wrap)
+        ce_l.addWidget(w_cond_wrap)
 
         t_row = QHBoxLayout()
         t_row.setSpacing(10)
         b_test = QPushButton("测试当前条件")
         b_test.setProperty("role", "primary")
-        b_test.setMinimumSize(150, 36)
+        b_test.setMinimumSize(140, 36)
         b_test.setToolTip("只判定上面的 IF 条件是否成立（在下方画布画框标注），不执行下面的 IF/ELSE 分支动作")
         b_test.clicked.connect(self.test_condition)
         b_dry = QPushButton("试运行整条规则")
-        b_dry.setMinimumSize(170, 36)
+        b_dry.setMinimumSize(160, 36)
         b_dry.setToolTip("预演整条 IF 规则：包含 IF/ELSE（含嵌套 IF）分支里的宏与自定义动作，全程不动真鼠标，步骤见底部运行日志")
         b_dry.clicked.connect(self.dry_run_rule)
         t_row.addWidget(b_test)
@@ -553,23 +564,27 @@ class IfElsePage(QWidget):
         self.lbl_test_res = _fit_label(QLabel("「测试当前条件」只判条件；要预演分支动作请点「试运行整条规则」（均不点真鼠标）"))
         self.lbl_test_res.setObjectName("mutedLabel")
         t_row.addWidget(self.lbl_test_res, 1)
-        ll.addLayout(t_row)
-        ll.addWidget(sep())
+        ce_l.addLayout(t_row)
+        ll.addWidget(card_edit)
 
         # ③ 分支区：页面够宽，绿色 IF 与橙色 ELSE 左右并排各约一半（仍是同一个纵向页面内的一行）
         br_row = QHBoxLayout()
         br_row.setSpacing(36)
         tw = QWidget()
+        if hasattr(self.ctx, "register_card_widget"):
+            self.ctx.register_card_widget(tw)
         tv = QVBoxLayout(tw)
-        tv.setContentsMargins(0, 0, 0, 0)
+        tv.setContentsMargins(14, 12, 14, 14)
         tv.setSpacing(8)
         tv.addWidget(sub("条件成立时执行（IF）", "#22c55e"))
         self.then_editor = _BranchEditor(self.get_cross_pos)
         tv.addWidget(self.then_editor)
         tv.addStretch(1)
         ew = QWidget()
+        if hasattr(self.ctx, "register_card_widget"):
+            self.ctx.register_card_widget(ew)
         ev = QVBoxLayout(ew)
-        ev.setContentsMargins(0, 0, 0, 0)
+        ev.setContentsMargins(14, 12, 14, 14)
         ev.setSpacing(8)
         ev.addWidget(sub("条件不成立时执行（ELSE）", "#f59e0b"))
         self.else_editor = _BranchEditor(self.get_cross_pos)
@@ -578,12 +593,14 @@ class IfElsePage(QWidget):
         br_row.addWidget(tw, 1)
         br_row.addWidget(ew, 1)
         ll.addLayout(br_row)
-        ll.addWidget(sep())
 
-        # ④ 画面预览与折叠 OCR 辅助工具
+        # ④ 画面预览与折叠 OCR 辅助工具（倒角圆角面板框住）
+        card_pv = panel_card(margins=(16, 14, 16, 14), spacing=10)
+        cp_l = card_pv.layout()
         bar = QHBoxLayout()
         bar.setSpacing(10)
         bar.addWidget(title("画面预览与定位"))
+        bar.addWidget(sticker_label("爱你.png", STICKER_SMALL_SIZE))
         bar.addStretch()
         b_ref_pv = QPushButton("刷新画面")
         b_ref_pv.clicked.connect(self.refresh_preview)
@@ -601,31 +618,32 @@ class IfElsePage(QWidget):
         bar.addWidget(self.cb_live)
         bar.addWidget(self.cb_cmode)
         bar.addWidget(b_clear_roi)
-        ll.addLayout(bar)
+        cp_l.addLayout(bar)
 
         self.canvas = PreviewCanvas(min_height=270)
         self.canvas.setMaximumHeight(420)
         self.canvas.crosshairChanged.connect(self._on_cross)
         self.canvas.regionSelected.connect(self._on_roi)
-        ll.addWidget(self.canvas)
+        cp_l.addWidget(self.canvas)
 
         pos_row = QHBoxLayout()
         self.lbl_pos = _fit_label(QLabel("当前十字位置：(861, 484)"))
         self.lbl_pos.setObjectName("mutedLabel")
         self._cross = (861.0, 484.0)
-        pos_hint = QLabel("提示：先把画面上的十字拖到目标按钮处，再到上方分支点「+十字处点击」")
+        pos_hint = _fit_label(QLabel("提示：先把画面上的十字拖到目标按钮处，再到上方分支点「+十字处点击」"))
         pos_hint.setObjectName("mutedLabel")
         pos_row.addWidget(self.lbl_pos, 1)
-        pos_row.addWidget(pos_hint)
-        ll.addLayout(pos_row)
+        pos_row.addWidget(pos_hint, 1)
+        cp_l.addLayout(pos_row)
 
         self.b_ocr_toggle = QPushButton("▸ 展开 OCR 文字识别辅助工具（看画面能识别出哪些词）")
         self.b_ocr_toggle.setCheckable(True)
         self.b_ocr_toggle.setMaximumWidth(430)
         self.b_ocr_toggle.toggled.connect(self._toggle_ocr_panel)
-        ll.addWidget(self.b_ocr_toggle)
+        cp_l.addWidget(self.b_ocr_toggle)
 
         self.w_ocr_panel = QWidget()
+        self.w_ocr_panel.setStyleSheet("background: transparent; border: none;")
         wl = QVBoxLayout(self.w_ocr_panel)
         wl.setContentsMargins(0, 0, 0, 0)
         wl.setSpacing(6)
@@ -647,7 +665,8 @@ class IfElsePage(QWidget):
         self.ocr_box.setPlaceholderText("点「识别画面文字」后逐行显示文字与中心坐标，选中文字复制到上方关键词框即可。")
         wl.addWidget(self.ocr_box)
         self.w_ocr_panel.setVisible(False)
-        ll.addWidget(self.w_ocr_panel)
+        cp_l.addWidget(self.w_ocr_panel)
+        ll.addWidget(card_pv)
         ll.addStretch(1)
 
         self.page_scroll.setWidget(page_w)
@@ -756,8 +775,8 @@ class IfElsePage(QWidget):
             w.setData(ROLE_RULE_NAME, t.name)
             w.setToolTip(f"{t.name}\n{t.steps[0].describe() if t.steps else ''}\n（单击在下方载入编辑；可加入批量执行队列）")
             w.setSizeHint(QSize(200, 40))
-            if i % 2 == 0:
-                w.setBackground(QColor("#162033"))
+            # 不再硬编码深色背景，交由主题交替行色与选中态渲染（浅色透白模式下不再出现黑色长条）
+            w.setData(Qt.ItemDataRole.BackgroundRole, None)
             self.rule_list.addItem(w)
             if keep and t.name == keep:
                 selected_row = i
@@ -862,17 +881,22 @@ class IfElsePage(QWidget):
     def _on_auto_click_toggled(self, checked: bool) -> None:
         self.cond_root._on_auto_click_toggled(checked)
 
+    def apply_theme(self, mode: str) -> None:
+        self._ui_mode = mode if mode in ("dark", "light") else "dark"
+        self._update_editing_label()
+
     def _update_editing_label(self, *args) -> None:
+        p = PALETTES.get(getattr(self, "_ui_mode", "dark"), PALETTES["dark"])
         name_in_box = self.ed_name.text().strip()
         if self._loaded_name is None:
             self.lbl_editing.setText("状态：新规则（仅在内存，点「保存 IF 规则」才写文件）")
-            self.lbl_editing.setStyleSheet("font-size:14px; font-weight:bold; color:#f59e0b;")
+            self.lbl_editing.setStyleSheet(f"font-size:14px; font-weight:bold; color:{p['warn']};")
         elif name_in_box and name_in_box != self._loaded_name:
             self.lbl_editing.setText(f"状态：已改名称（保存将另存为新文件，原规则「{self._loaded_name}」保留不动）")
-            self.lbl_editing.setStyleSheet("font-size:14px; font-weight:bold; color:#f59e0b;")
+            self.lbl_editing.setStyleSheet(f"font-size:14px; font-weight:bold; color:{p['warn']};")
         else:
             self.lbl_editing.setText(f"状态：正在编辑已保存规则「{self._loaded_name}」（未点保存前不落盘）")
-            self.lbl_editing.setStyleSheet("font-size:14px; font-weight:bold; color:#38bdf8;")
+            self.lbl_editing.setStyleSheet(f"font-size:14px; font-weight:bold; color:{p['accent']};")
 
     def _step_to_ui(self, s: Step, rule_name: str) -> None:
         self.ed_name.setText(rule_name)

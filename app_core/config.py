@@ -15,10 +15,16 @@ SETTINGS_PATH = CONFIG_DIR / "settings.json"
 for _d in (CONFIG_DIR, MACRO_DIR, TEMPLATE_DIR, LOG_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
+# 软件版本号：仅当用户明确要求更换版本时才修改（当前版本 1.0）
+APP_VERSION = "1.0"
+
 DEFAULT_SETTINGS: dict[str, Any] = {
-    # APP 自身窗口大小
-    "app_window_width": 1120,
-    "app_window_height": 700,
+    # APP 自身窗口大小（首次打开默认较小尺寸）与外观/日志偏好
+    "app_window_width": 960,
+    "app_window_height": 680,
+    "ui_theme": "light",               # 首次打开默认透白浅色主题
+    "log_body_expanded": False,        # 首次打开日志窗口默认收起为小横条
+    "auto_pop_log_on_run": True,       # 点击一键执行时默认自动弹出展开日志窗口
     # 窗口绑定与坐标
     "window_keyword": "问剑长生",
     "bound_hwnd": 0,                # 运行时优先匹配的句柄（仅本次有效，重启按关键词匹配）
