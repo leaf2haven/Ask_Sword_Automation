@@ -219,3 +219,12 @@ def activate_window(hwnd: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def ensure_foreground_if_minimized(hwnd: int) -> bool:
+    """若目标窗口被最小化则立即恢复并切到前台（供运行期间定时守护调用）；未最小化不打扰。"""
+    if not hwnd or not is_window(hwnd):
+        return False
+    if is_minimized(hwnd):
+        return activate_window(hwnd)
+    return False

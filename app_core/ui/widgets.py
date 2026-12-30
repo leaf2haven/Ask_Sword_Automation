@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
@@ -18,6 +18,18 @@ from PySide6.QtWidgets import (
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 STICKER_DIR = ASSETS_DIR / "stickers"
+ICON_DIR = Path(__file__).resolve().parent / "icons"
+
+
+def load_app_icon() -> QIcon:
+    """加载应用图标（优先多尺寸 ico，兼容任务栏与标题栏及悬浮小窗）。"""
+    ico = ICON_DIR / "app_icon.ico"
+    if ico.exists():
+        ic = QIcon(str(ico))
+        if not ic.isNull():
+            return ic
+    png = ICON_DIR / "app_icon.png"
+    return QIcon(str(png)) if png.exists() else QIcon()
 # 统一贴纸尺寸标准（原图均为 240×240，只允许等比缩小不允许放大超过原尺寸，避免模糊）：
 # 统一小档 64px：四个主功能页与侧栏品牌装饰；统一大档 120px：设置与须知页装饰与捐赠专属贴纸。
 STICKER_SMALL_SIZE = 64

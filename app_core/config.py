@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+# PyInstaller 打包（frozen）时以 exe 所在目录为根目录，保证配置/宏/日志/教程文档与模板随程序持久保存（不丢在临时解压目录）
+if getattr(sys, "frozen", False):
+    ROOT_DIR = Path(sys.executable).resolve().parent
+else:
+    ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_DIR = ROOT_DIR / "config"
 MACRO_DIR = ROOT_DIR / "macros"
 TEMPLATE_DIR = ROOT_DIR / "templates"
@@ -18,8 +23,32 @@ for _d in (CONFIG_DIR, MACRO_DIR, TEMPLATE_DIR, LOG_DIR):
 # 软件版本号：仅当用户明确要求更换版本时才修改（当前版本 1.0）
 APP_VERSION = "1.0"
 
+# 玩家修仙境界列表（供不同境界解锁不同功能按钮的后续适配使用）
+PLAYER_REALMS = ["炼气", "筑基", "金丹", "元婴", "化神", "返虚", "合体", "大乘", "渡劫", "真仙期"]
+DEFAULT_PLAYER_REALM = "大乘"  # 当前开发测试账号为大乘期
+# 全局运行时变量：任何模块可通过 get_player_realm() 读取当前选择的境界
+PLAYER_REALM = DEFAULT_PLAYER_REALM
+
+
+def set_player_realm(realm: str) -> str:
+    global PLAYER_REALM
+    r = str(realm or "").strip()
+    if r not in PLAYER_REALMS:
+        r = DEFAULT_PLAYER_REALM
+    PLAYER_REALM = r
+    return PLAYER_REALM
+
+
+def get_player_realm(settings: dict[str, Any] | None = None) -> str:
+    """读取当前全局境界；传入 settings 时优先返回 settings 中合法值并同步全局变量。"""
+    if settings is not None and isinstance(settings, dict) and "player_realm" in settings:
+        return set_player_realm(settings.get("player_realm"))
+    return PLAYER_REALM
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     # APP 自身窗口大小（首次打开默认较小尺寸）与外观/日志偏好
+    "player_realm": DEFAULT_PLAYER_REALM,  # 玩家当前修仙境界（全局变量，供境界相关功能使用）
     "app_window_width": 960,
     "app_window_height": 680,
     "ui_theme": "light",               # 首次打开默认透白浅色主题

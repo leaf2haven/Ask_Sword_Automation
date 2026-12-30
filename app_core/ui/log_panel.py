@@ -89,29 +89,37 @@ class RunLogPanel(QWidget):
 
         settings = getattr(controller, "settings", {}) or {}
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 7, 10, 8)
+        root.setContentsMargins(8, 7, 8, 8)
         root.setSpacing(5)
 
-        # ===== 极简顶栏：左侧总用时（紧凑），右侧短按钮「用时 / 弹出|收回 / 收起 / 设置」 =====
+        # ===== 极简顶栏：左侧计时（紧凑）+状态灯，右侧「停止(F9) / 用时 / 弹出|收回 / 收起 / 设置」 =====
         top = QHBoxLayout()
-        top.setSpacing(5)
-        cap = QLabel("总用时")
-        cap.setStyleSheet("color:#a8a8a8; font-size:12px; background:transparent;")
+        top.setSpacing(3)
         self.lbl_total_time = QLabel("00:00.0")
-        f = QFont("Segoe UI", 14, QFont.Weight.Bold)
+        self.lbl_total_time.setToolTip("本次运行总用时（从游戏就绪进入场景开始计时）")
+        f = QFont("Segoe UI", 13, QFont.Weight.Bold)
         f.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
         self.lbl_total_time.setFont(f)
-        self.lbl_total_time.setStyleSheet("color:#60cdff; font-weight:bold; font-size:15px; background:transparent;")
-        top.addWidget(cap)
+        self.lbl_total_time.setStyleSheet("color:#60cdff; font-weight:bold; font-size:14px; background:transparent;")
         top.addWidget(self.lbl_total_time)
         # 计时器右侧：当前任务状态圆形指示灯（正在执行亮绿色圆灯，悬停显示详细状态文字；不占顶栏文字宽度）
         self.task_state_dot = QLabel()
         self.task_state_dot.setFixedSize(14, 14)
-        top.addSpacing(3)
+        top.addSpacing(2)
         top.addWidget(self.task_state_dot)
+        top.addSpacing(2)
         top.addStretch(1)
         self._badge_text = "空闲"
         self._set_task_badge("空闲", "#64748b")
+
+        # 顶部醒目 F9 停止按钮：一键执行弹出日志后用户可直接在这里立刻停止鼠标动作
+        self.b_stop = QPushButton("停止(F9)")
+        self.b_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.b_stop.setMinimumHeight(26)
+        self.b_stop.setToolTip("立即停止当前任务并清空执行队列（等同于键盘 F9 / 任务页全部停止）")
+        self.b_stop.clicked.connect(lambda _c=False: self.ctx.stop_run())
+        self._style_stop_btn()
+        top.addWidget(self.b_stop)
 
         self.b_toggle_tasks = QPushButton("用时 ▾")
         self.b_toggle_tasks.setCheckable(True)
@@ -172,8 +180,8 @@ class RunLogPanel(QWidget):
         self.b_s_hide.setToolTip("隐藏日志窗口；APP 最下方保留恢复小工具条")
         self.b_s_hide.clicked.connect(lambda: self.ctx.hide_log_window())
         self.b_s_dock = QPushButton("安置回 APP 底部")
-        self.b_s_dock.setToolTip("安置回 APP 原先最下方的位置")
-        self.b_s_dock.clicked.connect(lambda: self.ctx.dock_log_panel())
+        self.b_s_dock.setToolTip("安置回 APP 原先最下方的位置（并收起为小横条）")
+        self.b_s_dock.clicked.connect(lambda: self._dock_back_to_app())
         for b in (self.b_s_hide, self.b_s_dock):
             self._style_subtle_btn(b)
             ws_grid_l.addWidget(b, 1)
@@ -396,11 +404,19 @@ class RunLogPanel(QWidget):
         sel_bg = "#0f3a52" if mode == "dark" else "#e0f0ff"
         b.setStyleSheet(
             f"QPushButton {{ background:{p['card_alt']}; border:1px solid {p['border']}; border-radius:5px; "
-            f"padding:2px 6px; font-size:12px; font-weight:normal; color:{p['text']}; }}"
+            f"padding:2px 4px; font-size:12px; font-weight:normal; color:{p['text']}; }}"
             f"QPushButton:hover {{ background:{p['btn_hover']}; border-color:{p['btn_hover_border']}; }}"
             f"QPushButton:pressed {{ background:{p['bg']}; }}"
             f"QPushButton:checked {{ background:{sel_bg}; border-color:{p['accent']}; color:{p['accent']}; }}"
             f"QPushButton:disabled {{ color:{p['muted']}; background:{p['card_alt']}; border-color:{p['border']}; }}"
+        )
+
+    def _style_stop_btn(self) -> None:
+        self.b_stop.setStyleSheet(
+            "QPushButton { background:#dc2626; border:1px solid #b91c1c; border-radius:5px; "
+            "padding:2px 4px; font-size:12px; font-weight:bold; color:#ffffff; }"
+            "QPushButton:hover { background:#ef4444; border-color:#ef4444; }"
+            "QPushButton:pressed { background:#b91c1c; }"
         )
 
     @staticmethod
@@ -425,13 +441,14 @@ class RunLogPanel(QWidget):
         if hasattr(self, "stack"):
             self.stack.setStyleSheet("background:transparent;")
         # 顶栏文字颜色
-        self.lbl_total_time.setStyleSheet(f"color:{p['accent']}; font-weight:bold; font-size:15px; background:transparent;")
+        self.lbl_total_time.setStyleSheet(f"color:{p['accent']}; font-weight:bold; font-size:14px; background:transparent;")
         self.lbl_active_task.setStyleSheet(f"color:{p['accent']}; font-size:12px; background:transparent;")
         self.lbl_run_info.setStyleSheet(f"color:{p['muted']}; font-size:12px; background:transparent;")
         self.w_substatus.setStyleSheet("background:transparent;")
         self.w_win_settings.setStyleSheet(f"QFrame#logWinSettings {{ background:{p['card_alt']}; border:1px solid {p['border']}; border-radius:8px; }} QLabel {{ background:transparent; font-size:12px; color:{p['text']}; }}")
         for b in (self.b_toggle_tasks, self.b_pop, self.b_toggle_log, self.b_settings, self.b_view_steps, self.b_view_raw, self.b_expand_steps, self.b_clear):
             self._style_subtle_btn(b, self._ui_mode)
+        self._style_stop_btn()
         for b in self.w_win_settings.findChildren(QPushButton):
             self._style_subtle_btn(b, self._ui_mode)
         self._style_tree(self.w_task_times, self._ui_mode)
@@ -514,7 +531,15 @@ class RunLogPanel(QWidget):
         if self._mode in ("docked", "hidden_dock"):
             self.ctx.pop_log_panel()
         else:
-            self.ctx.dock_log_panel()
+            self._dock_back_to_app()
+
+    def _dock_back_to_app(self) -> None:
+        """把小窗口收回 APP 底部停靠，并让 APP 内运行日志处于「收起」小横条状态。"""
+        self.b_settings.setChecked(False)
+        self.ctx.dock_log_panel(persist=False)
+        self.set_body_visible(False)
+        if hasattr(self.ctx, "_save_log_prefs"):
+            self.ctx._save_log_prefs()
 
     def toggle_body(self) -> None:
         self.set_body_visible(not self._body_visible)
@@ -712,6 +737,8 @@ class FloatingLogWindow(QWidget):
         super().__init__(None)
         self.ctx = controller
         self.setWindowTitle("运行日志")
+        from .widgets import load_app_icon
+        self.setWindowIcon(load_app_icon())
         flags = (
             Qt.WindowType.Window
             | Qt.WindowType.WindowStaysOnTopHint

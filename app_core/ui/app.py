@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -19,11 +21,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtGui import QColor, QGuiApplication, QPalette
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette
 
-from ..config import save_settings
+from ..config import PLAYER_REALMS, save_settings, set_player_realm
 from ..drivers.capture import ScreenCapture
-from ..drivers.win32 import find_game_window, get_client_rect, list_visible_windows
+from ..drivers.win32 import activate_window, find_game_window, get_client_rect, is_window, list_visible_windows
 from ..logger import LOG_BUS
 from .qt_utils import MacroRunnerThread
 from .theme import build_qss, PALETTES
@@ -50,6 +52,13 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("剑行助手")
+        from .widgets import load_app_icon
+        self.setWindowIcon(load_app_icon())
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("leaf2haven.AskSwordHelper")
+        except Exception:
+            pass
 
         from ..config import load_settings
 
@@ -84,6 +93,8 @@ class MainWindow(QMainWindow):
         self._batch_last_s: float = 0.0
         self._rec_page = None
         self._rec_overlay: QWidget | None = None
+        self._run_target_hwnd: int = 0
+        self._last_min_restore_log_ts: float = 0.0
         self._rec_timer = QTimer(self)
         self._rec_timer.setInterval(300)
         self._rec_timer.timeout.connect(self._tick_rec_overlay)
@@ -100,6 +111,12 @@ class MainWindow(QMainWindow):
         # 首次打开默认日志处于收起小横条状态（用户手动展开过则按持久化偏好恢复）
         if self.log_panel._mode in ("docked", "hidden_dock"):
             self.log_panel.set_body_visible(bool(self.settings.get("log_body_expanded", False)))
+        # 启动后自动静默检查一次 GitHub 最新版本（连不上/超时不弹窗，仅在版本卡下方标签给出结果）
+        self._update_auto_timer = QTimer(self)
+        self._update_auto_timer.setSingleShot(True)
+        self._update_auto_timer.setInterval(1600)
+        self._update_auto_timer.timeout.connect(self._auto_silent_check_update)
+        self._update_auto_timer.start()
         # 恢复上次关闭软件时保存的任务开关状态（TaskPage 已从 tasks.json 读入，这里同步进运行态集合）
         self._task_on = {t["id"] for t in self.task_page.tasks if t.get("enabled", False)}
         self._sync_builtin_runtime_set()
@@ -250,6 +267,32 @@ class MainWindow(QMainWindow):
 
         self.win_combo.activated.connect(lambda _i: self._bind_combo_selected())
 
+        # 玩家修仙境界选择（全局变量，默认大乘；后续不同境界解锁功能按钮时读取 config.get_player_realm()）
+        cur_realm = set_player_realm(self.settings.get("player_realm", "大乘"))
+        self.settings["player_realm"] = cur_realm
+        self.b_realm = QPushButton(f"当前境界：{cur_realm} ▾")
+        self.b_realm.setCheckable(True)
+        self.b_realm.setMinimumHeight(32)
+        self.b_realm.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.b_realm.setToolTip("选择你的修仙境界并作为全局变量保存（后续不同境界的专属功能将据此适配）")
+        self.b_realm.toggled.connect(self._on_realm_btn_toggled)
+        sl.addWidget(self.b_realm)
+
+        self.realm_list = QListWidget()
+        self.realm_list.setMinimumWidth(0)
+        self.realm_list.setFixedHeight(172)
+        self.realm_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.realm_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        for rm in PLAYER_REALMS:
+            it = QListWidgetItem(rm)
+            it.setSizeHint(QSize(140, 26))
+            it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.realm_list.addItem(it)
+        self.realm_list.itemClicked.connect(self._on_realm_item_clicked)
+        self.realm_list.setVisible(False)
+        sl.addWidget(self.realm_list)
+        self._sync_realm_list_selection(cur_realm)
+
         # 左下角主题切换滑条：左=炫黑主题，右=透白主题（自动保存重启记忆）
         sl.addSpacing(4)
         theme_sep = QFrame()
@@ -295,10 +338,29 @@ class MainWindow(QMainWindow):
 
         self.status_label = QLabel("空闲")
         self.status_label.setStyleSheet("font-weight:bold; font-size:14px; color:#38bdf8;")
-        b_pause = QPushButton("暂停/继续 (F12)")
-        b_pause.clicked.connect(self.toggle_pause)
         hl.addWidget(self.status_label)
-        hl.addWidget(b_pause)
+
+        # 右上角右侧竖排两枚全局按钮：上=暂停/继续 (F12)，下=醒目的「使用教程」（左带可爱表情图标）
+        hdr_btns_col = QVBoxLayout()
+        hdr_btns_col.setSpacing(6)
+        self.b_pause = QPushButton("暂停/继续 (F12)")
+        self.b_pause.setMinimumHeight(32)
+        self.b_pause.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.b_pause.clicked.connect(self.toggle_pause)
+        hdr_btns_col.addWidget(self.b_pause)
+
+        from .widgets import sticker_pixmap
+        self.btn_top_tutorial = QPushButton("使用教程")
+        self.btn_top_tutorial.setProperty("role", "primary")
+        self.btn_top_tutorial.setMinimumHeight(42)
+        self.btn_top_tutorial.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_top_tutorial.setIcon(QIcon(sticker_pixmap("乖巧.png", 40, 40)))
+        self.btn_top_tutorial.setIconSize(QSize(36, 36))
+        self.btn_top_tutorial.setStyleSheet("font-size:14px; font-weight:bold;")
+        self.btn_top_tutorial.setToolTip("跳转到「设置与须知 → 使用教程」并自动展开教程内容")
+        self.btn_top_tutorial.clicked.connect(lambda _c=False: self.open_tutorial_page())
+        hdr_btns_col.addWidget(self.btn_top_tutorial)
+        hl.addLayout(hdr_btns_col)
         rl.addWidget(header)
 
         # 页面堆叠顺序：0=任务 / 1=批量执行 / 2=IF·ELSE 条件 / 3=宏录制 / 4=设置与须知
@@ -342,7 +404,7 @@ class MainWindow(QMainWindow):
         self.b_place_show = QPushButton("显示日志")
         self.b_place_show.clicked.connect(self._on_placeholder_show)
         self.b_place_dock = QPushButton("收回 APP 底部")
-        self.b_place_dock.clicked.connect(self.dock_log_panel)
+        self.b_place_dock.clicked.connect(self._dock_placeholder_back)
         ph_l.addWidget(self.lbl_log_place, 1)
         ph_l.addWidget(self.b_place_show)
         ph_l.addWidget(self.b_place_dock)
@@ -428,6 +490,61 @@ class MainWindow(QMainWindow):
         self.adv_nav_container.setVisible(self._adv_nav_expanded)
         self.nav_adv_btn.setText("▾  高级自定义" if self._adv_nav_expanded else "▸  高级自定义")
 
+    # ---------- 境界全局变量与使用教程跳转 / 自动检查更新 ----------
+    def _sync_realm_list_selection(self, realm: str) -> None:
+        for i in range(self.realm_list.count()):
+            it = self.realm_list.item(i)
+            if it.text() == realm:
+                self.realm_list.blockSignals(True)
+                self.realm_list.setCurrentItem(it)
+                self.realm_list.blockSignals(False)
+                self.realm_list.scrollToItem(it)
+                break
+
+    def _on_realm_btn_toggled(self, on: bool) -> None:
+        self.realm_list.setVisible(bool(on))
+        cur = self.settings.get("player_realm", "大乘")
+        self.b_realm.setText(f"当前境界：{cur} {'▴' if on else '▾'}")
+        if on:
+            self._sync_realm_list_selection(cur)
+
+    def _on_realm_item_clicked(self, item: QListWidgetItem) -> None:
+        realm = set_player_realm(item.text())
+        self.settings["player_realm"] = realm
+        try:
+            save_settings(self.settings)
+        except Exception:
+            pass
+        self.b_realm.setChecked(False)
+
+    def get_current_realm(self) -> str:
+        """返回当前全局玩家境界（与 config.get_player_realm() 一致）。"""
+        from ..config import get_player_realm
+        return get_player_realm()
+
+    def open_tutorial_page(self) -> None:
+        """顶部「使用教程」按钮：跳到设置与须知页并展开「使用教程」手风琴，滚动到教程内容处。"""
+        if self.isMinimized():
+            self.showNormal()
+        self.switch_page(4)
+        self.settings_page.open_tutorial()
+        self.raise_()
+        self.activateWindow()
+
+    def _dock_placeholder_back(self) -> None:
+        self.dock_log_panel(persist=False)
+        self.log_panel.set_body_visible(False)
+        self._save_log_prefs()
+
+    def _auto_silent_check_update(self) -> None:
+        if self._main_closing:
+            return
+        if not bool(self.settings.get("auto_check_update", True)):
+            return
+        sp = getattr(self, "settings_page", None)
+        if sp is not None:
+            sp.check_update(silent=True)
+
     def switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         # 切换到高级自定义下的页面时自动确保下拉列表展开；切到其它页面绝不自动收起，只能再点高级自定义收起
@@ -444,20 +561,21 @@ class MainWindow(QMainWindow):
         self.page_sub_lbl.setText(desc)
 
     def _maybe_pop_log_for_run(self) -> None:
-        """「点击一键执行时弹出日志窗口」开关开启时：运行前自动展开底部日志，若被隐藏则恢复显示。"""
+        """「点击一键执行时弹出日志窗口」开关开启时：一键执行真正弹出置顶的运行日志小窗口。
+
+        - 当前为底部停靠模式：弹出为独立半透明置顶悬浮窗（看得见弹出的新窗口）；
+        - 已处于悬浮模式（含隐藏/最小化）：恢复显示并置顶到游戏上方。
+        """
         if not bool(self.settings.get("auto_pop_log_on_run", True)):
             return
         lp = self.log_panel
-        mode = lp._mode
-        if mode in ("hidden_dock", "hidden_float"):
-            self._on_placeholder_show()  # 内部按停靠/悬浮模式恢复显示并展开主体
-        elif lp.parentWidget() is self.float_log_win:
+        if lp.parentWidget() is self.float_log_win or lp._mode in ("floating", "hidden_float"):
             self.show_log_float(persist=False)
+            self.float_log_win.showNormal()
+            self.float_log_win.raise_()
             lp.set_body_visible(True)
         else:
-            self._bottom_log_host.setVisible(True)
-            lp.setVisible(True)
-            lp.set_body_visible(True)
+            self.pop_log_panel(persist=False)
         self._refresh_log_placeholder()
 
     def _toggle_log(self) -> None:
@@ -872,6 +990,19 @@ class MainWindow(QMainWindow):
 
     def start_task_plan(self, plan: list[tuple[str, str]]) -> None:
         """一键执行入口：按传入顺序把任务加入执行队列，一个一个依次执行（不并发）。"""
+        # 先把游戏窗口切到最上层（保证用户能直接看到鼠标在游戏内点击）
+        if bool(self.settings.get("auto_activate_window", True)):
+            try:
+                h_act = self.resolve_run_hwnd()
+            except Exception:
+                h_act = int(self.bound_hwnd or 0)
+            if h_act and is_window(h_act):
+                try:
+                    activate_window(h_act)
+                except Exception:
+                    pass
+        # 开启「一键执行弹出日志窗口」时，一点击就先弹出日志窗口（放在提前返回之前，绝不漏弹）
+        self._maybe_pop_log_for_run()
         added = 0
         for kind, ident in plan:
             desc = {"kind": kind, "id": ident}
@@ -1048,6 +1179,13 @@ class MainWindow(QMainWindow):
                 return
 
         self._run_origin = origin
+        self._run_target_hwnd = int(hwnd)
+        # 一键执行/批量开始正式运行时，立即把游戏窗口切到前台
+        if not dry_run and bool(self.settings.get("auto_activate_window", True)):
+            try:
+                activate_window(int(hwnd))
+            except Exception:
+                pass
         if origin is None:
             self._active_task_id = None
         self._run_failed_global = False
@@ -1186,6 +1324,19 @@ class MainWindow(QMainWindow):
         self.log_panel.step_finished(ev)
 
     def _poll_ui(self) -> None:
+        # 运行期间持续守护：一旦游戏窗口被最小化，自动恢复到前台让用户看到鼠标点击
+        if self.is_running() and bool(self.settings.get("auto_activate_window", True)):
+            from ..drivers.win32 import is_minimized
+            h_guard = int(self._run_target_hwnd or self.bound_hwnd or 0)
+            if h_guard and is_window(h_guard) and is_minimized(h_guard):
+                try:
+                    activate_window(h_guard)
+                    now_m = time.monotonic()
+                    if now_m - self._last_min_restore_log_ts > 3.0:
+                        self._last_min_restore_log_ts = now_m
+                        LOG_BUS.info("检测到游戏窗口被最小化，已自动恢复到前台继续执行")
+                except Exception:
+                    pass
         items = LOG_BUS.drain(200)
         for lv, msg in items:
             self.log_panel.append_raw_log(lv, msg)

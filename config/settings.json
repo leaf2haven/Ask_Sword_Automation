@@ -41,5 +41,6 @@
   ],
   "ui_theme": "light",
   "log_body_expanded": false,
-  "auto_pop_log_on_run": true
+  "auto_pop_log_on_run": true,
+  "player_realm": "大乘"
 }

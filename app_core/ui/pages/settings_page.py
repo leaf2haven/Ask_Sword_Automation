@@ -1,7 +1,12 @@
-"""大功能：设置与须知（窗口分辨率、日志自动弹出、自愿捐赠、免责声明与开源链接）。"""
+"""大功能：设置与须知（窗口分辨率、日志自动弹出、自愿捐赠、使用教程、检查更新与免责声明）。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+import re
+import threading
+import urllib.request
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,15 +18,73 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from ...config import APP_VERSION, save_settings
+from ...config import APP_VERSION, ROOT_DIR, save_settings
 from ..theme import PALETTES, ASSETS_DIR
 from ..widgets import STICKER_BIG_SIZE, ToggleSwitch, panel_card, sticker_label, title
 
 GITHUB_URL = "https://github.com/leaf2haven/Ask_Sword_Automation"
+# GitHub 远端 config.py 中的 APP_VERSION 常量作为版本真源：作者只需推送新版代码并改 APP_VERSION 即发布新版本，
+# 无需手动创建 Release。首选 api.github.com Contents 接口（国内访问 raw.githubusercontent.com 常被重置而 api.github.com 稳定可达），
+# 其后依次回退 raw 与 jsDelivr，任一源拿到版本号即成功。
+UPDATE_CHECK_URLS = [
+    "https://api.github.com/repos/leaf2haven/Ask_Sword_Automation/contents/app_core/config.py?ref=main",
+    "https://raw.githubusercontent.com/leaf2haven/Ask_Sword_Automation/main/app_core/config.py",
+    "https://cdn.jsdelivr.net/gh/leaf2haven/Ask_Sword_Automation@main/app_core/config.py",
+]
+TUTORIAL_FILE_PATH = ROOT_DIR / "docs" / "使用教程.md"
+
+
+def parse_app_version_from_source(text: str) -> str | None:
+    m = re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']', str(text or ""))
+    return m.group(1).strip() if m else None
+
+
+def version_tuple(v: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))]
+    return tuple(nums or [0])
+
+
+def compare_versions(a: str, b: str) -> int:
+    ta, tb = list(version_tuple(a)), list(version_tuple(b))
+    n = max(len(ta), len(tb))
+    ta += [0] * (n - len(ta))
+    tb += [0] * (n - len(tb))
+    return (ta > tb) - (ta < tb)
+
+
+def fetch_remote_app_version(timeout: float = 6.0, urls: list[str] | None = None) -> str | None:
+    import base64
+    import json
+
+    for url in (urls if urls is not None else UPDATE_CHECK_URLS):
+        try:
+            headers = {
+                "User-Agent": "AskSwordHelper-UpdateChecker/1.0",
+                "Cache-Control": "no-cache",
+            }
+            is_api = "api.github.com" in url
+            if is_api:
+                headers["Accept"] = "application/vnd.github+json"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read(262144)
+            if is_api:
+                payload = json.loads(body.decode("utf-8", errors="ignore"))
+                b64 = str(payload.get("content", "") or "").replace("\n", "").replace("\r", "")
+                raw = base64.b64decode(b64).decode("utf-8", errors="ignore") if b64 else ""
+            else:
+                raw = body.decode("utf-8", errors="ignore")
+            ver = parse_app_version_from_source(raw)
+            if ver:
+                return ver
+        except Exception:
+            continue
+    return None
 
 # 预设窗口分辨率：(显示标签, 宽, 高)
 WINDOW_PRESETS = [
@@ -49,9 +112,15 @@ def _set_accordion_text(b, text: str, expanded: bool) -> None:
 
 
 class SettingsPage(QWidget):
+    # 后台线程完成检查后通过 Qt 信号回主线程更新界面（参数：远端版本字符串，空串表示检查失败）
+    _update_check_done = Signal(str)
+
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self._checking_update = False
+        self.last_update_state = "idle"
+        self.remote_version: str | None = None
         self._ui_mode = getattr(ctx, "_ui_theme", "light") if getattr(ctx, "_ui_theme", "light") in ("dark", "light") else "light"
 
         root = QVBoxLayout(self)
@@ -107,9 +176,29 @@ class SettingsPage(QWidget):
         lbl_ver_note.setWordWrap(True)
         lbl_ver_note.setMinimumWidth(0)
         vc_txt.addWidget(lbl_ver_note)
+
+        # 检查更新按钮与结果展示行（版本卡内部下方）
+        upd_row = QHBoxLayout()
+        upd_row.setSpacing(10)
+        self.btn_check_update = QPushButton("检查更新")
+        self.btn_check_update.setProperty("role", "primary")
+        self.btn_check_update.setMinimumHeight(32)
+        self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_check_update.setToolTip("连接 GitHub 仓库对比最新发布版本号（启动时也会自动静默检查一次）")
+        self.btn_check_update.clicked.connect(lambda _c=False: self.check_update(silent=False))
+        upd_row.addWidget(self.btn_check_update, 0)
+        self.lbl_update_status = QLabel("启动时会自动静默检查 GitHub 新版本，也可点此手动检查")
+        self.lbl_update_status.setObjectName("mutedLabel")
+        self.lbl_update_status.setWordWrap(True)
+        self.lbl_update_status.setMinimumWidth(0)
+        self.lbl_update_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.lbl_update_status.setOpenExternalLinks(True)
+        upd_row.addWidget(self.lbl_update_status, 1)
+        vc_txt.addLayout(upd_row)
         vc_l.addLayout(vc_txt, 1)
         vc_l.addWidget(sticker_label("乖巧.png", STICKER_BIG_SIZE), 0)
         ll.addWidget(ver_card)
+        self._update_check_done.connect(self._on_update_check_result)
 
         # ===== 1. 横长条：窗口大小设置（点击展开/收回） =====
         self.b_bar_win = _accordion_btn("窗口大小设置", checked=False)
@@ -191,7 +280,7 @@ class SettingsPage(QWidget):
         log_txt_col.setSpacing(3)
         lbl_auto_title = QLabel("点击一键执行时弹出日志窗口")
         lbl_auto_title.setStyleSheet("font-size:14px; font-weight:bold; background:transparent;")
-        lbl_auto_sub = QLabel("开启后点击「一键执行」，若底部日志收起或日志窗口被隐藏，会自动弹出展开运行日志。")
+        lbl_auto_sub = QLabel("开启后点击「一键执行」，会自动弹出独立置顶的运行日志小窗口显示实时运行日志。")
         lbl_auto_sub.setObjectName("mutedLabel")
         lbl_auto_sub.setWordWrap(True)
         lbl_auto_sub.setMinimumWidth(0)
@@ -199,7 +288,7 @@ class SettingsPage(QWidget):
         log_txt_col.addWidget(lbl_auto_sub)
         log_l.addLayout(log_txt_col, 1)
         self.sw_auto_log = ToggleSwitch(checked=bool(getattr(ctx, "settings", {}).get("auto_pop_log_on_run", True)))
-        self.sw_auto_log.setToolTip("打开：一键执行时自动弹出日志窗口；关闭：保持当前日志显示状态不变")
+        self.sw_auto_log.setToolTip("打开：一键执行时自动弹出置顶的运行日志小窗口；关闭：保持当前日志窗口状态不变")
         self.sw_auto_log.toggled.connect(self._on_auto_log_toggled)
         log_l.addWidget(self.sw_auto_log, 0)
         ll.addWidget(log_card)
@@ -240,6 +329,38 @@ class SettingsPage(QWidget):
         dl.addWidget(tip_qr)
         self.w_donate_body.setVisible(False)
         ll.addWidget(self.w_donate_body)
+
+        # ===== 3.5 横长条：使用教程（内容读自外部可编辑文档 docs/使用教程.md） =====
+        self.b_bar_tutorial = _accordion_btn("使用教程", checked=False)
+        self.b_bar_tutorial.toggled.connect(self._toggle_tutorial_body)
+        ll.addWidget(self.b_bar_tutorial)
+
+        self.w_tutorial_body = panel_card(margins=(16, 14, 16, 14), spacing=10)
+        tl = self.w_tutorial_body.layout()
+        t_head = QHBoxLayout()
+        t_head.setSpacing(10)
+        self.lbl_tutorial_path = QLabel(f"教程内容来自外部文档：docs/{TUTORIAL_FILE_PATH.name}（可直接用记事本编辑后点右侧刷新）")
+        self.lbl_tutorial_path.setObjectName("mutedLabel")
+        self.lbl_tutorial_path.setWordWrap(True)
+        self.lbl_tutorial_path.setMinimumWidth(0)
+        t_head.addWidget(self.lbl_tutorial_path, 1)
+        self.b_reload_tutorial = QPushButton("重新读取教程")
+        self.b_reload_tutorial.setMinimumHeight(32)
+        self.b_reload_tutorial.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.b_reload_tutorial.clicked.connect(self.load_tutorial)
+        t_head.addWidget(self.b_reload_tutorial, 0)
+        tl.addLayout(t_head)
+
+        self.tutorial_view = QTextBrowser()
+        self.tutorial_view.setOpenExternalLinks(False)
+        self.tutorial_view.setMinimumHeight(380)
+        self.tutorial_view.setMaximumHeight(460)
+        self.tutorial_view.setMinimumWidth(0)
+        self.tutorial_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.tutorial_view.setFixedHeight(420)
+        tl.addWidget(self.tutorial_view)
+        self.w_tutorial_body.setVisible(False)
+        ll.addWidget(self.w_tutorial_body)
 
         # ===== 4. 免责声明与开源仓库 =====
         disc_card = panel_card(margins=(18, 14, 18, 16), spacing=9)
@@ -289,7 +410,7 @@ class SettingsPage(QWidget):
         gh_row.addStretch(1)
         gh_left_col.addLayout(gh_row)
 
-        self.lbl_star = QLabel("请给我的项目点个 star 好吗？ 拜托拜托啦~ (｡•́︿•̀｡) ✨")
+        self.lbl_star = QLabel("请给我的项目点个 star 好吗？ (๑˘ ³˘)♡")
         self.lbl_star.setWordWrap(True)
         self.lbl_star.setStyleSheet("font-size:14px; font-weight:bold; background:transparent;")
         gh_left_col.addWidget(self.lbl_star)
@@ -361,6 +482,109 @@ class SettingsPage(QWidget):
         self.w_donate_body.setVisible(bool(on))
         _set_accordion_text(self.b_bar_donate, "自愿捐赠 · 请作者吃颗糖", bool(on))
 
+    def _toggle_tutorial_body(self, on: bool) -> None:
+        self.w_tutorial_body.setVisible(bool(on))
+        _set_accordion_text(self.b_bar_tutorial, "使用教程", bool(on))
+        if on:
+            self.load_tutorial()
+
+    def open_tutorial(self) -> None:
+        """供顶部「使用教程」按钮调用：跳转到设置与须知页并展开使用教程横条、滚动到可见位置。"""
+        if self.b_bar_tutorial.isChecked():
+            self.b_bar_tutorial.setChecked(True)
+            self.load_tutorial()
+        else:
+            self.b_bar_tutorial.setChecked(True)
+
+        def _scroll_to_tutorial():
+            try:
+                sb = self.page_scroll.verticalScrollBar()
+                sb.setValue(max(0, self.b_bar_tutorial.mapTo(self.page_scroll.widget(), QPoint(0, 0)).y() - 24))
+                self.page_scroll.ensureWidgetVisible(self.b_bar_tutorial, 10, 40)
+            except Exception:
+                pass
+
+        QTimer.singleShot(40, _scroll_to_tutorial)
+
+    def load_tutorial(self) -> None:
+        p = TUTORIAL_FILE_PATH
+        try:
+            if not p.exists():
+                p2 = Path.cwd() / "docs" / "使用教程.md"
+                if p2.exists():
+                    p = p2
+            if p.exists():
+                md = p.read_text(encoding="utf-8-sig")
+                if hasattr(self.tutorial_view, "setMarkdown"):
+                    self.tutorial_view.setMarkdown(md)
+                else:
+                    self.tutorial_view.setPlainText(md)
+            else:
+                msg = f"未找到教程文档：{p}\n请在 docs 文件夹下新建「使用教程.md」并写入教程内容后点击「重新读取教程」。"
+                self.tutorial_view.setPlainText(msg)
+        except Exception as e:
+            self.tutorial_view.setPlainText(f"读取教程文档失败：{e}")
+
+    # ---------- GitHub 版本检查 ----------
+    def check_update(self, silent: bool = False, fetcher=None) -> bool:
+        """检查 GitHub 上 config.py 的 APP_VERSION 是否与本地一致；后台线程请求不卡 UI，失败仅显示在标签不弹窗。"""
+        if self._checking_update:
+            return False
+        self._checking_update = True
+        self.last_update_state = "checking"
+        self.btn_check_update.setEnabled(False)
+        self.btn_check_update.setText("检查中…")
+        self._apply_update_label_style("muted")
+        self.lbl_update_status.setText("正在连接 GitHub 获取最新版本信息…")
+
+        fetch_fn = fetcher or fetch_remote_app_version
+
+        def _worker():
+            try:
+                ver = fetch_fn()
+            except Exception:
+                ver = None
+            self._update_check_done.emit(str(ver or ""))
+
+        threading.Thread(target=_worker, daemon=True, name="UpdateCheckThread").start()
+        return True
+
+    def _on_update_check_result(self, remote_ver: str) -> None:
+        self._checking_update = False
+        self.btn_check_update.setEnabled(True)
+        self.btn_check_update.setText("检查更新")
+        remote_ver = (remote_ver or "").strip()
+        if not remote_ver:
+            self.remote_version = None
+            self.last_update_state = "fail"
+            self._apply_update_label_style("warn")
+            self.lbl_update_status.setText("检查更新失败（可能是当前网络无法连接 GitHub，不影响正常使用，可稍后点「检查更新」重试）")
+            return
+        self.remote_version = remote_ver
+        cmp_res = compare_versions(remote_ver, APP_VERSION)
+        if cmp_res > 0:
+            self.last_update_state = "new"
+            self._apply_update_label_style("new")
+            self.lbl_update_status.setText(
+                f'发现新版本 v{remote_ver}！当前为 v{APP_VERSION}，请前往 GitHub 获取最新开源代码：'
+                f'<a href="{GITHUB_URL}" style="color:#22c55e; text-decoration:underline; font-weight:bold;">{GITHUB_URL}</a>'
+            )
+        else:
+            self.last_update_state = "latest"
+            self._apply_update_label_style("ok")
+            self.lbl_update_status.setText(f"当前已是最新版本（本地 v{APP_VERSION} / 远端 v{remote_ver}）")
+
+    def _apply_update_label_style(self, kind: str) -> None:
+        p = PALETTES[self._ui_mode]
+        color = p["muted"]
+        if kind == "ok":
+            color = "#16a34a" if self._ui_mode == "light" else "#4ade80"
+        elif kind == "new":
+            color = "#16a34a" if self._ui_mode == "light" else "#4ade80"
+        elif kind == "warn":
+            color = "#d97706" if self._ui_mode == "light" else "#fbbf24"
+        self.lbl_update_status.setStyleSheet(f"font-size:12px; background:transparent; color:{color};")
+
     def apply_theme(self, mode: str) -> None:
         self._ui_mode = mode if mode in ("dark", "light") else "light"
         p = PALETTES[self._ui_mode]
@@ -378,3 +602,8 @@ class SettingsPage(QWidget):
         )
         for lb in self._disc_labels:
             lb.setStyleSheet(f"color:{p['text']}; font-size:13px; background:transparent;")
+        self.tutorial_view.setStyleSheet(
+            f"QTextBrowser {{ background:{p['input_bg']}; color:{p['text']}; border:1px solid {p['border']}; "
+            "border-radius:8px; padding:12px 14px; font-size:14px; line-height:150%; }}"
+        )
+        self._apply_update_label_style({"new": "new", "latest": "ok", "fail": "warn"}.get(self.last_update_state, "muted"))
