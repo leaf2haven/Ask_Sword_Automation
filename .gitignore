@@ -24,6 +24,13 @@ Thumbs.db
 # 本地用户运行状态（开关、窗口位置等，保留在个人电脑）
 config/tasks.json
 
+# 本地私下开发说明文档（仅保留在个人电脑，不上传公开仓库）
+docs/使用说明.md
+docs/项目开发说明书.md
+
+# 本地打包 Release 测试输出目录（压缩包通过 GitHub Releases 附件分发）
+Release/
+
 # 全屏游戏参考截图含角色昵称、区服、宗门公告联系方式等隐私，严禁上传
 # 程序运行时仅依赖 灭星舟/识别模板/ 下的小图标裁剪模板
 templates/reference/*

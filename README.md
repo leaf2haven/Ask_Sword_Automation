@@ -35,16 +35,25 @@
 
 ### 📦 方式一：打包版双击运行（普通用户推荐）
 
-**无需安装 Python，解压即用：**
+**无需安装 Python，解压即用。** 在 **[Releases 最新发布页](https://github.com/leaf2haven/Ask_Sword_Automation/releases/latest)** 下方的 Assets 中，我们提供了两个中文命名的 Windows 压缩包（另外两个 `Source code` 为 GitHub 自动附带的源码压缩包），任选其一即可：
 
-1. 前往 **[Releases 最新发布页](https://github.com/leaf2haven/Ask_Sword_Automation/releases/latest)** 下载 Windows 压缩包 `JianXingHelper_v1.0_Windows_x64.zip`（或点右侧 Assets 列表）。
-2. 解压到一个英文或中文普通文件夹（建议避开系统盘根目录/需要管理员权限的目录）。
-3. 解压后第一眼就能看到提醒文件 **`双击剑行助手.exe运行程序.txt`** —— 直接双击旁边的 **`剑行助手.exe`** 即可打开！
-4. 打开游戏并登录进入场景，在助手左下角点 **「绑定游戏」**，再到「任务」勾选想做的大任务，点绿色 **「一键执行」**。
+#### 1. 双击 `start_app.bat` 启动（优先推荐方式）
+
+1. 下载 **`剑行助手_v1.0_双击bat启动.zip`** 并完整解压到一个普通文件夹。
+2. 进入解压出的文件夹，**直接双击 `start_app.bat`** 即可启动助手（旁边还有空提醒文件 `双击start_app.bat运行程序.txt` 作提示）。
+
+#### 2. 双击 `剑行助手.exe` 启动
+
+1. 不想用 bat 的话，也可以下载 **`剑行助手_v1.0_双击exe启动.zip`** 并完整解压。
+2. **直接双击 `剑行助手.exe`** 即可启动（旁边附有 `双击剑行助手.exe运行程序.txt` 提醒文件）。
+
+#### 打开后三步上手
+
+打开游戏并登录进入场景，在助手左下角点 **「绑定游戏」**，再到「任务」勾选想做的大任务，点绿色 **「一键执行」**。
 
 > 💡 小贴士：
-> - 首次运行若弹出 Windows SmartScreen 蓝色提示，属于个人开源软件未做代码签名的常见现象，点击 **「更多信息」→「仍要运行」** 即可。
-> - 请保留解压出来的整个文件夹一起使用（`templates/`、`docs/`、`_internal/` 需与 exe 放在一起），配置和宏会自动保存在 exe 同级目录。
+> - 首次启动未签名程序时，若 Windows 弹出蓝色 SmartScreen 提示，可点击 **「更多信息」→「仍要运行」**。
+> - 请保留解压出来的整个文件夹一起使用（`templates/`、`docs/`、`_internal/` 需放在一起），配置和宏会自动保存在程序同级目录。
 > - 软件内置「设置与须知 → 使用教程」，也可以点击右上角蓝色「使用教程」按钮随时查看。
 
 ### 🛠️ 方式二：源码命令行运行（开发者 / 二次修改）
@@ -68,22 +77,24 @@
 
 ## 🖼️ 界面预览
 
-| 任务一键执行（透白主题） | 高级自定义 · 批量执行（炫黑主题） |
-| :---: | :---: |
-| <img src="docs/readme_assets/app_tasks_light.png" width="520" alt="任务页透白主题" /> | <img src="docs/readme_assets/app_batch_dark.png" width="520" alt="批量执行炫黑主题" /> |
-
 <div align="center">
-<img src="docs/readme_assets/app_settings_tutorial.png" width="780" alt="设置与须知与内置使用教程" />
-<br/><sub>⚙️ 设置与须知：窗口分辨率调整、日志自动弹出开关、软件版本与检查更新、内置可编辑使用教程与免责声明</sub>
+<img src="docs/readme_assets/app_tasks_light.png" width="900" alt="任务一键执行界面（透白主题）" />
+<br/><sub>🗡️ 核心主界面：任务一键执行——父子任务独立开关、次数参数配置、一键启动与 F9 停止、实时状态灯与可爱贴纸</sub>
 </div>
+
+<br/>
+
+| 高级自定义 · 批量执行（炫黑主题） | 设置与须知 · 内置使用教程 |
+| :---: | :---: |
+| <img src="docs/readme_assets/app_batch_dark.png" width="500" alt="批量执行炫黑主题" /> | <img src="docs/readme_assets/app_settings_tutorial.png" width="500" alt="设置与使用教程" /> |
 
 ## 🌄 游戏场景掠影
 
-> 以下游戏画面已对聊天区玩家信息等敏感内容做脱敏处理，仅作功能场景展示。
+> 游戏画面已对左上角境界、右上角资源数量及左下角聊天玩家信息做马赛克处理，仅作功能场景展示。
 
-| 秘境大世界 · 全景御剑 | 大千古界 · 水墨探索 |
-| :---: | :---: |
-| <img src="docs/readme_assets/game_world_map.jpg" width="520" alt="秘境大世界" /> | <img src="docs/readme_assets/game_daqian_explore.jpg" width="520" alt="大千古界" /> |
+<div align="center">
+<img src="docs/readme_assets/game_world_map.jpg" width="900" alt="秘境大世界游戏场景" />
+</div>
 
 ## 🧭 常用热键与使用建议
 
