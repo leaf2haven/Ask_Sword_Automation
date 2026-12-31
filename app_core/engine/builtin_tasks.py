@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 
 from ..config import TEMPLATE_DIR
-from ..vision.matcher import imread_unicode, match_template
+from ..vision.matcher import MatchResult, imread_unicode, match_template
 
 # 内置固定任务注册表（后续开放洞府/宗门时把 implemented 改为 True 并注册执行函数即可）
 MXZ_SUBTASKS = [
@@ -184,6 +184,60 @@ ZM_TEMPLATE_DIR = TEMPLATE_DIR / "reference" / "宗门" / "识别模板"
 
 # 参考客户区尺寸（灭星舟参考截图原图 1724×970）
 REF_W, REF_H = 1724, 970
+
+# 模板匹配失败时的统一 OCR 文字兜底配置：
+#   keywords: 候选文字标签（按优先级依次匹配，支持别名，兼容「图标相同文字不同 / 图标不同文字相同」）；
+#   dy:       点击位置相对文字中心的纵向偏移（参考分辨率像素，负值=点文字上方图标中心，0=直接点文字本身）；
+#   max_w:    允许命中的标签最大宽度（参考像素），避免误点长句说明文字；
+#   pad_bottom: 在原模板搜索 ROI 底部额外扩展的参考像素，防止「只裁图标不含文字」的 ROI 把下方标签裁掉。
+TEMPLATE_OCR_FALLBACK: dict[str, dict] = {
+    "恭喜获得标题.png": {"keywords": ["恭喜获得", "获得奖励"], "dy": 0, "max_w": 260},
+    "返回图标1.png": {"keywords": ["返回"], "dy": -16, "max_w": 110},
+    "确认按钮.png": {"keywords": ["确认", "确定"], "dy": 0, "max_w": 100},
+    "灭星舟底栏图标.png": {"keywords": ["灭星舟"], "dy": -14, "max_w": 100},
+    "一键收取按钮_储物袋.png": {"keywords": ["一键收取", "一键领取"], "dy": 0, "max_w": 140},
+    "领取按钮.png": {"keywords": ["领取"], "dy": 0, "max_w": 100},
+    "探索等阶宝箱_大千古界.png": {"keywords": ["探索等阶", "探索等级"], "dy": -54, "max_w": 130},
+    "大千古界-快速探索图标.png": {"keywords": ["快速探索"], "dy": -40, "max_w": 115},
+    "天魔入侵图标.png": {"keywords": ["天魔入侵"], "dy": -32, "max_w": 115},
+    "魔窟觅宝图标.png": {"keywords": ["魔窟觅宝"], "dy": -26, "max_w": 115},
+    "天魔入侵-魔窟觅宝-寻觅按钮.png": {"keywords": ["寻觅"], "dy": 0, "max_w": 90},
+    "云尾助手-执行计划按钮.png": {"keywords": ["执行计划"], "dy": 0, "max_w": 125},
+    "云尾助手.png": {"keywords": ["云尾助手"], "dy": -34, "max_w": 120},
+    "洞天-一键收货按钮.png": {"keywords": ["一键收货"], "dy": 0, "max_w": 125},
+    "洞府-魂幡图标.png": {"keywords": ["魂幡"], "dy": -40, "max_w": 85},
+    "洞府-神秘罗盘图标.png": {"keywords": ["神秘罗盘"], "dy": -36, "max_w": 115},
+    "宗门系统-宗门大殿右上角修葺按钮.png": {"keywords": ["修葺"], "dy": 0, "max_w": 90},
+    "御魔之境-领取按钮.png": {"keywords": ["领取"], "dy": 0, "max_w": 100},
+    "御魔之境-报名参加按钮.png": {"keywords": ["报名参加"], "dy": 0, "max_w": 125},
+}
+
+# 未列入上表的模板：剥掉模块前缀与「图标/按钮/模板」等通用后缀推导默认 OCR 关键词（视觉小图标专用除外）
+_TPL_OCR_STRIP_PREFIXES = (
+    "天魔入侵-", "魔窟觅宝-", "炼丹炼器助手板块-", "御魔之境-", "大千古界-",
+    "宗门系统-", "洞府-", "洞天-", "云尾助手-", "灭星舟-",
+)
+_TPL_OCR_STRIP_SUFFIXES = ("小人图标", "图标", "按钮", "模板")
+
+
+def _derive_tpl_ocr_keywords(fname: str) -> list[str]:
+    stem = Path(str(fname)).stem.strip()
+    for pre in _TPL_OCR_STRIP_PREFIXES:
+        if stem.startswith(pre) and len(stem) > len(pre):
+            stem = stem[len(pre):]
+            break
+    changed = True
+    while changed:
+        changed = False
+        for suf in _TPL_OCR_STRIP_SUFFIXES:
+            if stem.endswith(suf) and len(stem) > len(suf):
+                stem = stem[:-len(suf)]
+                changed = True
+    stem = stem.rstrip("0123456789").strip("_-")
+    # 纯图形小件（如红袋子、小人徽章）没有可靠文字标签，不强行 OCR 乱猜
+    if not stem or stem in ("红色袋子", "红袋子"):
+        return []
+    return [stem]
 
 
 class BuiltinTaskError(Exception):
@@ -510,13 +564,133 @@ class MxzDailyRunner:
         self._tpl_cache[fname] = arr
         return arr
 
-    def _find_tpl(self, img: np.ndarray, fname: str, threshold: float = 0.88, roi=None):
+    def _find_tpl(self, img: np.ndarray, fname: str, threshold: float = 0.88, roi=None, ocr_fallback: bool = False):
+        """统一模板匹配入口：默认纯模板匹配（状态判定零额外 OCR 开销、不误判弹窗）；
+        对需要「图标不同但文字相同」兜底的点击目标，传 ocr_fallback=True 后，模板未命中或模板缺失时自动走 OCR 文字定位点击点。
+
+        返回统一的 MatchResult（.center 即推荐点击位置），调用方无需改动点击逻辑。
+        """
         self._check_stop()
         t = self._tpl(fname)
-        if t is None:
+        if t is not None:
+            found = match_template(img, t, threshold=threshold, max_results=1, roi=roi)
+            if found:
+                return found[0]
+        if not ocr_fallback or self.ocr_fn is None:
             return None
-        found = match_template(img, t, threshold=threshold, max_results=1, roi=roi)
-        return found[0] if found else None
+        pos_info = self._find_tpl_ocr_pos(img, fname, roi=roi)
+        if pos_info is None:
+            return None
+        cx, cy, _kw = pos_info
+        sx, sy = img.shape[1] / REF_W, img.shape[0] / REF_H
+        bw, bh = max(8, int(round(80 * sx))), max(8, int(round(34 * sy)))
+        mx, my = int(cx) - bw // 2, int(cy) - bh // 2
+        sc = round(min(0.95, max(0.80, float(threshold))), 4)
+        return MatchResult(x=mx, y=my, w=bw, h=bh, score=sc)
+
+    def _find_tpl_ocr_pos(self, img: np.ndarray, fname: str, roi=None, keywords=None, dy_ref=None):
+        """模板 OCR 兜底核心：在原搜索 ROI（适度向下扩展以容纳图标下方文字）内识别文字并计算点击点。
+
+        返回 (click_x, click_y, matched_kw)（客户区像素），找不到返回 None；日志按模板名 4s 节流防刷屏。
+        """
+        self._check_stop()
+        if self.ocr_fn is None:
+            return None
+        spec = TEMPLATE_OCR_FALLBACK.get(fname) or {}
+        kws = keywords if keywords is not None else spec.get("keywords")
+        if not kws:
+            kws = _derive_tpl_ocr_keywords(fname)
+        if isinstance(kws, str):
+            kws = [kws]
+        kws = [k for k in kws if k]
+        if not kws:
+            return None
+        dy = float(dy_ref if dy_ref is not None else spec.get("dy", 0))
+        max_w_ref = float(spec.get("max_w", 160))
+        sx, sy = img.shape[1] / REF_W, img.shape[0] / REF_H
+        ih, iw = img.shape[:2]
+
+        ocr_roi = None
+        if roi is not None:
+            rx, ry, rw, rh = [int(v) for v in roi]
+            pad_x = max(4, int(round(16 * sx)))
+            pad_top = max(2, int(round(8 * sy)))
+            pad_bot = max(8, int(round(float(spec.get("pad_bottom", 68)) * sy)))
+            x1 = max(0, rx - pad_x)
+            y1 = max(0, ry - pad_top)
+            x2 = min(iw, rx + max(1, rw) + pad_x)
+            y2 = min(ih, ry + max(1, rh) + pad_bot)
+            if x2 - x1 >= 8 and y2 - y1 >= 8:
+                ocr_roi = (x1, y1, x2 - x1, y2 - y1)
+        try:
+            items = self._ocr(img, roi=ocr_roi)
+        except Exception as exc:
+            if type(exc).__name__ == "MacroAbort":
+                raise
+            return None
+        if not items:
+            return None
+
+        # 第一遍优先精确等值短词（防止「领取」误命中「一键领取」、「确认」误命中整句提示）；
+        # 第二遍再用通用短标签定位（兼容 OCR 合并相邻文字框时按比例推算子标签中心）。
+        exact_kws = {_compact(k) for k in kws if _compact(k)}
+        chosen = None
+        matched_kw = kws[0]
+        # 1a) 严格全等短词优先于包含匹配（确保「领取」优先于「一键领取」、「确认」优先于「确认执行」）
+        for kw in kws:
+            kc = _compact(kw)
+            for it in items:
+                tc = _compact(getattr(it, "text", ""))
+                box = getattr(it, "box", None)
+                bw = (max(p[0] for p in box) - min(p[0] for p in box)) if box and len(box) >= 2 else 0.0
+                if tc and tc == kc and (bw <= 0 or bw <= max_w_ref * sx):
+                    chosen = it
+                    matched_kw = kw
+                    break
+            if chosen is not None:
+                break
+        # 1b) 严格等值未命中时，再接受前后仅多 1~2 字的短标签
+        if chosen is None:
+            for kw in kws:
+                kc = _compact(kw)
+                for it in items:
+                    tc = _compact(getattr(it, "text", ""))
+                    box = getattr(it, "box", None)
+                    bw = (max(p[0] for p in box) - min(p[0] for p in box)) if box and len(box) >= 2 else 0.0
+                    if tc and kc and len(tc) <= len(kc) + 2 and kc in tc and (bw <= 0 or bw <= max_w_ref * sx):
+                        chosen = it
+                        matched_kw = kw
+                        break
+                if chosen is not None:
+                    break
+        if chosen is None:
+            import types as _types
+            fake_cr = _types.SimpleNamespace(width=iw, height=ih)
+            pos = self._find_label_xy(items, kws, fake_cr, max_w_ref=max_w_ref)
+            if pos is None:
+                return None
+            lx, ly = int(pos[0]), int(pos[1])
+        else:
+            lx, ly = int(chosen.center_x), int(chosen.center_y)
+            # 若框内混入了前后少量字符，借用 _find_label_xy 的比例细分让落点更准
+            if _compact(getattr(chosen, "text", "")) not in exact_kws:
+                import types as _types
+                fake_cr = _types.SimpleNamespace(width=iw, height=ih)
+                sub = self._find_label_xy([chosen], [matched_kw], fake_cr, max_w_ref=max_w_ref)
+                if sub is not None:
+                    lx, ly = int(sub[0]), int(sub[1])
+
+        cx = max(0, min(iw - 1, int(round(lx))))
+        cy = max(0, min(ih - 1, int(round(ly + dy * sy))))
+        now = time.monotonic()
+        last_map = getattr(self, "_ocr_fb_log_ts", None)
+        if last_map is None:
+            last_map = {}
+            self._ocr_fb_log_ts = last_map
+        if now - float(last_map.get(fname, 0.0)) >= 4.0:
+            last_map[fname] = now
+            self.log("INFO", f"模板「{fname}」未匹配成功，已通过 OCR 文字「{matched_kw}」定位点击点 ({cx}, {cy})")
+        return (cx, cy, matched_kw)
 
     @staticmethod
     def _find_text(items: list, keywords) -> tuple[object | None, str]:
@@ -862,6 +1036,16 @@ class MxzDailyRunner:
                 if ms_s is None and not is_unity_now:
                     ms_all = match_template(img, start_tpl, threshold=0.90, max_results=1)
                     ms_s = ms_all[0] if ms_all else None
+                if ms_s is None:
+                    # 启动器「启动游戏」按钮外观不同时走 OCR 文字兜底
+                    try:
+                        its_s = self._ocr(img, roi=roi_s)
+                        it_s, _ = self._find_text(its_s, ["启动游戏", "开始游戏"])
+                        if it_s is not None:
+                            import types as _t
+                            ms_s = _t.SimpleNamespace(center=(int(it_s.center_x), int(it_s.center_y)), score=0.9)
+                    except Exception:
+                        pass
                 if ms_s is not None and now - last_launch_click >= 20.0 and launch_clicks < 4:
                     self._click(ms_s.center[0], ms_s.center[1], cr, target_hwnd, dry_run, f"启动器「启动游戏」按钮(模板 {ms_s.score:.2f})")
                     last_launch_click = time.monotonic()
@@ -958,7 +1142,7 @@ class MxzDailyRunner:
         rx, ry = self._ref_to_client(ref_portal_xy[0], ref_portal_xy[1], cr)
         roi = self._scale_roi((ref_portal_xy[0] - 55, ref_portal_xy[1] - 55, 110, 110), cr)
         if (self.template_dir / tpl_name).exists():
-            m = self._find_tpl(img, tpl_name, threshold=0.45, roi=roi)
+            m = self._find_tpl(img, tpl_name, threshold=0.45, roi=roi, ocr_fallback=False)
             if m is not None:
                 return int(m.center[0]), int(m.center[1])
         # 兜底：图标中心在文字标签正上方约 45px 处
@@ -1106,7 +1290,7 @@ class MxzDailyRunner:
 
     def _locate_portal_for_bag(self, img, cr, title: str, aliases, portal_tpl: str, ref_label_xy, ref_portal_xy) -> tuple[int, int]:
         roi_p = self._scale_roi((ref_portal_xy[0] - 65, ref_portal_xy[1] - 65, 130, 130), cr)
-        pm = self._find_tpl(img, portal_tpl, threshold=0.40, roi=roi_p) if (self.template_dir / portal_tpl).exists() else None
+        pm = self._find_tpl(img, portal_tpl, threshold=0.40, roi=roi_p, ocr_fallback=False) if (self.template_dir / portal_tpl).exists() else None
         if pm is not None:
             sx, sy = self._sx_sy(cr)
             rx_ref, ry_ref = self._ref_to_client(*ref_portal_xy, cr)
@@ -1827,7 +2011,7 @@ class MxzDailyRunner:
         tname = "天魔入侵-魔窟觅宝-寻觅按钮.png"
         if not (self.template_dir / tname).exists():
             return None
-        m = self._find_tpl(img, tname, threshold=0.95, roi=self._scale_roi((740, 770, 250, 80), cr))
+        m = self._find_tpl(img, tname, threshold=0.95, roi=self._scale_roi((740, 770, 250, 80), cr), ocr_fallback=True)
         if m is None:
             return None
         patch = img[max(0, m.y):min(img.shape[0], m.y + m.h), max(0, m.x):min(img.shape[1], m.x + m.w)]
@@ -1960,7 +2144,7 @@ class DongfuDailyRunner(MxzDailyRunner):
         """
         cy_ref = ref_y + 14
         roi_icon = self._scale_roi((1029 - 75, cy_ref - 54, 150, 108), cr)
-        m = self._find_tpl(img, "炼丹炼器助手板块-执行完成小人图标.png", threshold=0.85, roi=roi_icon)
+        m = self._find_tpl(img, "炼丹炼器助手板块-执行完成小人图标.png", threshold=0.85, roi=roi_icon, ocr_fallback=False)
         if m is None:
             return False
         if m.score >= 0.93:
@@ -2089,7 +2273,7 @@ class DongfuDailyRunner(MxzDailyRunner):
         for attempt in range(1, 4):
             self._check_stop()
             img, cr = self._grab(hwnd)
-            m = self._find_tpl(img, "云尾助手.png", threshold=0.50, roi=self._scale_roi((1520, 170, 200, 170), cr))
+            m = self._find_tpl(img, "云尾助手.png", threshold=0.50, roi=self._scale_roi((1520, 170, 200, 170), cr), ocr_fallback=True)
             if m is not None:
                 self._click(m.center[0], m.center[1], cr, hwnd, dry_run, f"「云尾助手」小人图标(模板 {m.score:.2f})")
             else:
@@ -2530,7 +2714,7 @@ class DongtianRunner(DongfuDailyRunner):
         return "点击空白" in t2 or "空白处关闭" in t2
 
     def _find_harvest_btn(self, img, cr):
-        return self._find_tpl(img, "洞天-一键收货按钮.png", threshold=0.78, roi=self._scale_roi(self.HARVEST_ROI, cr))
+        return self._find_tpl(img, "洞天-一键收货按钮.png", threshold=0.78, roi=self._scale_roi(self.HARVEST_ROI, cr), ocr_fallback=True)
 
     def _close_reward_overlay_if_open(self, hwnd, dry_run: bool, context: str, max_rounds: int = 3) -> bool:
         """仅在确认奖励弹窗还开着时才点空白，并用二连击（刷完列表→正式关闭）快速关窗。"""
@@ -2852,16 +3036,24 @@ class HunfanRunner(DongtianRunner):
     LUOPAN_TH = 0.85     # 实机实测神秘罗盘模板匹配分 0.998+
 
     def _find_hf_entry_icon(self, img, cr):
-        """纯模板定位洞府主界面「魂幡」建筑图标（不再使用写死参考坐标盲点）。"""
-        m = self._find_tpl(img, self.HF_ICON_TPL, threshold=self.HF_ICON_TH, roi=self._scale_roi((350, 300, 950, 520), cr))
+        """定位洞府主界面「魂幡」入口：图标模板优先；模板失配时用「魂幡」文字 OCR 定位其上方图标（绝不写死坐标盲点）。"""
+        m = self._find_tpl(img, self.HF_ICON_TPL, threshold=self.HF_ICON_TH, roi=self._scale_roi((350, 300, 950, 520), cr), ocr_fallback=False)
         if m is None:
-            # 洞府地图横向平移时扩大到整个游戏画面内容区再纯模板找一次
-            m = self._find_tpl(img, self.HF_ICON_TPL, threshold=self.HF_ICON_TH, roi=self._scale_roi((60, 150, 1600, 700), cr))
+            # 洞府地图横向平移时扩大到整个游戏画面内容区再找一次模板
+            m = self._find_tpl(img, self.HF_ICON_TPL, threshold=self.HF_ICON_TH, roi=self._scale_roi((60, 150, 1600, 700), cr), ocr_fallback=False)
+        if m is None:
+            # 用户图标外观不同导致模板失配：OCR 找「魂幡」文字并点文字上方图标位置（不盲点固定坐标）
+            pos_info = self._find_tpl_ocr_pos(img, self.HF_ICON_TPL, roi=self._scale_roi((60, 150, 1600, 700), cr))
+            if pos_info is not None:
+                cx, cy, _kw = pos_info
+                sx, sy = img.shape[1] / REF_W, img.shape[0] / REF_H
+                bw, bh = max(8, int(round(80 * sx))), max(8, int(round(34 * sy)))
+                m = MatchResult(x=int(cx) - bw // 2, y=int(cy) - bh // 2, w=bw, h=bh, score=round(self.HF_ICON_TH, 4))
         return m
 
     def _find_luopan_icon(self, img, cr):
         """纯模板定位洞府主界面「神秘罗盘」图标（辅助区分建筑，避免把魂幡与罗盘混淆）。"""
-        return self._find_tpl(img, self.LUOPAN_ICON_TPL, threshold=self.LUOPAN_TH, roi=self._scale_roi((60, 100, 1600, 760), cr))
+        return self._find_tpl(img, self.LUOPAN_ICON_TPL, threshold=self.LUOPAN_TH, roi=self._scale_roi((60, 100, 1600, 760), cr), ocr_fallback=False)
 
     def _enter_hf_home(self, hwnd, dry_run: bool) -> bool:
         self.ensure_dongfu_main(hwnd, dry_run)
@@ -2873,10 +3065,10 @@ class HunfanRunner(DongtianRunner):
             if m_hf is not None:
                 # 直接点击魂幡图标模板中心（实测旗帜主体正中，一击进入魂幡主页）；神秘罗盘位置只作区分日志绝不点击
                 lp_note = f"，神秘罗盘图标另在 ({m_lp.center[0]},{m_lp.center[1]})" if m_lp is not None else ""
-                self.log("INFO", f"模板识别到「魂幡」图标中心 ({m_hf.center[0]},{m_hf.center[1]})（匹配分 {m_hf.score:.3f}{lp_note}），点击图标中心")
-                self._click(m_hf.center[0], m_hf.center[1], cr, hwnd, dry_run, "洞府主界面「魂幡」图标(模板中心)")
+                self.log("INFO", f"识别到「魂幡」入口位置 ({m_hf.center[0]},{m_hf.center[1]})（置信 {m_hf.score:.3f}{lp_note}，图标模板或文字 OCR），点击该位置")
+                self._click(m_hf.center[0], m_hf.center[1], cr, hwnd, dry_run, "洞府主界面「魂幡」入口(模板/OCR定位)")
             else:
-                self.log("WARN", f"第 {attempt} 次未在洞府主页通过模板匹配到「魂幡」图标，按规则不执行固定坐标盲点")
+                self.log("WARN", f"第 {attempt} 次未在洞府主页通过模板或「魂幡」文字匹配到魂幡入口，按规则不执行固定坐标盲点")
             if self._poll_until(hwnd, self._in_hf_home, timeout=4.0, dry_run=dry_run, interval=0.25):
                 self.log("INFO", "已进入「魂幡」系统主页")
                 return True
@@ -4833,11 +5025,16 @@ class SignInDailyRunner(MxzDailyRunner):
 
     def _zw_entry_point(self, img, cr) -> tuple[int, int] | None:
         t = self._tpl("紫薇宝库-含右上角红点.png")
-        if t is None:
-            return None
-        icon_core = t[:44, :46]  # 纯图标核心：避开右上角红点（有无红点都能 0.99+ 匹配）与下方文字
-        ms = match_template(img, icon_core, threshold=0.85, max_results=1, roi=self._scale_roi((1590, 40, 134, 860), cr))
-        return (int(ms[0].center[0]), int(ms[0].center[1])) if ms else None
+        if t is not None:
+            icon_core = t[:44, :46]  # 纯图标核心：避开右上角红点（有无红点都能 0.99+ 匹配）与下方文字
+            ms = match_template(img, icon_core, threshold=0.85, max_results=1, roi=self._scale_roi((1590, 40, 134, 860), cr))
+            if ms:
+                return (int(ms[0].center[0]), int(ms[0].center[1]))
+        # 图标外观不同时统一走 OCR 文字兜底：按右侧竖条「紫薇宝库」文字标签定位其上方图标
+        pt = self._right_strip_label_icon_point(img, cr, "紫薇宝库")
+        if pt is not None:
+            self.log("INFO", f"「紫薇宝库」图标模板未匹配，已通过 OCR 文字定位右侧入口图标 ({pt[0]}, {pt[1]})")
+        return pt
 
     def _enter_right_strip_page(self, hwnd, dry_run: bool, mode: str, label_kw: str, ready_pred, page_nice_name: str) -> bool:
         for attempt in range(1, 4):

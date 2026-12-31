@@ -33,6 +33,69 @@ from .widgets import ThemeSlider, CardShadowManager
 from .log_panel import RunLogPanel, FloatingLogWindow
 
 
+def _monitor_work_area_px(x: int, y: int) -> tuple[int, int, int, int] | None:
+    """取包含屏幕物理坐标 (x, y) 的显示器工作区（排除任务栏），返回物理像素 (left, top, right, bottom)。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PT(ctypes.Structure):
+            _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+        class _RECT_(ctypes.Structure):
+            _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+        class _MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", _RECT_), ("rcWork", _RECT_), ("dwFlags", wintypes.DWORD)]
+
+        u32 = ctypes.windll.user32
+        u32.MonitorFromPoint.argtypes = [_PT, wintypes.DWORD]
+        u32.MonitorFromPoint.restype = wintypes.HANDLE
+        u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MI)]
+        u32.GetMonitorInfoW.restype = wintypes.BOOL
+        mon = u32.MonitorFromPoint(_PT(int(x), int(y)), 2)  # MONITOR_DEFAULTTONEAREST
+        mi = _MI()
+        mi.cbSize = ctypes.sizeof(_MI)
+        if mon and u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            r = mi.rcWork
+            return (int(r.left), int(r.top), int(r.right), int(r.bottom))
+    except Exception:
+        pass
+    return None
+
+
+def _outer_window_rect_px(widget) -> tuple[int, int, int, int] | None:
+    """读取窗口外框物理像素矩形 (left, top, right, bottom)（含系统标题栏与边框）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        u32 = ctypes.windll.user32
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        rc = wintypes.RECT()
+        if u32.GetWindowRect(wintypes.HWND(int(widget.winId())), ctypes.byref(rc)):
+            return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+    except Exception:
+        pass
+    return None
+
+
+def _visible_frame_rect_px(widget) -> tuple[int, int, int, int] | None:
+    """DWM 可见窗口外框矩形（不含 Windows 10/11 左右两侧约 8px 不可见缩放边框），返回物理像素。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        rc = wintypes.RECT()
+        # DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(int(widget.winId())), 9, ctypes.byref(rc), ctypes.sizeof(rc)) == 0:
+            return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+    except Exception:
+        pass
+    return _outer_window_rect_px(widget)
+
+
 class _HotkeyBridge(QObject):
     stop_sig = Signal()
     pause_sig = Signal()
@@ -576,12 +639,16 @@ class MainWindow(QMainWindow):
             lp.set_body_visible(True)
         else:
             self.pop_log_panel(persist=False)
-        # 一键执行自动弹出的小窗统一默认放在游戏窗口左下角并采用更小巧的 320×280 尺寸，尽量不遮挡用户查看游戏图标
+        # 一键执行自动弹出的小窗统一默认贴在游戏窗口左上角对齐并采用更小巧的 320×280 尺寸（左侧黑边区不挡竖屏主画面，且不会越界出屏幕）
         self._place_log_float_default_corner(compact=True)
         self._refresh_log_placeholder()
 
     def _place_log_float_default_corner(self, compact: bool = False) -> None:
-        """把悬浮日志窗移动到游戏客户区左下角；compact=True 时恢复默认小尺寸 320×280。"""
+        """把悬浮日志窗可见外框左上角对齐到游戏客户区左上角；compact=True 时恢复默认小尺寸 320×280。
+
+        注意：get_client_rect / Win32 外框坐标是物理像素，Qt move 是逻辑像素，125% 缩放下混用会把窗口推出屏幕底部；
+        这里统一先算物理像素目标并钳制在显示器工作区内，再按 dpr 换算成逻辑坐标 move 并做一次误差反馈校正。
+        """
         try:
             lp = self.log_panel
             if compact:
@@ -593,21 +660,46 @@ class MainWindow(QMainWindow):
                 lp.sp_float_w.blockSignals(False)
                 lp.sp_float_h.blockSignals(False)
                 self.float_log_win.resize(w, h)
-            else:
-                w, h = int(self.float_log_win.width()), int(self.float_log_win.height())
+            if self.float_log_win.isMinimized():
+                self.float_log_win.showNormal()
+            if not self.float_log_win.isVisible():
+                self.float_log_win.show()
+            from PySide6.QtCore import QPoint as _QPoint
 
             cr = get_client_rect(self.bound_hwnd) if self.bound_hwnd > 0 else None
+            scr_obj = self.float_log_win.screen() or QGuiApplication.primaryScreen()
             if cr is not None and not getattr(cr, "is_minimized", False) and cr.width >= 400:
-                gx = int(cr.left + 14)
-                gy = int(cr.top + cr.height - h - 14)
+                tx, ty = int(cr.left), int(cr.top)
             else:
-                scr = QGuiApplication.primaryScreen().availableGeometry()
-                gx = int(scr.x() + 20)
-                gy = int(scr.y() + scr.height() - h - 20)
-            # Qt 的 move(x,y) 按窗口外框定位，补偿外框与客户区偏移，使窗口客户区精确落在目标左下角坐标
-            self.float_log_win.move(gx, gy)
-            cur_geo = self.float_log_win.geometry()
-            self.float_log_win.move(gx + (gx - cur_geo.left()), gy + (gy - cur_geo.top()))
+                avail = scr_obj.availableGeometry()
+                dpr0 = max(1.0, float(scr_obj.devicePixelRatio() or 1.0))
+                tx, ty = int(avail.left() * dpr0 + 12), int(avail.top() * dpr0 + 12)
+
+            wa = _monitor_work_area_px(tx, ty)
+            if wa is None:
+                avail = scr_obj.availableGeometry()
+                dpr0 = max(1.0, float(scr_obj.devicePixelRatio() or 1.0))
+                wa = (int(avail.left() * dpr0), int(avail.top() * dpr0), int(avail.right() * dpr0), int(avail.bottom() * dpr0))
+
+            for _pass in range(2):
+                outer = _outer_window_rect_px(self.float_log_win)
+                vis = _visible_frame_rect_px(self.float_log_win)
+                if outer is None:
+                    break
+                # 可见外框左上角当前物理坐标 = outer.left + (vis.left - outer.left)
+                pad_l = (vis[0] - outer[0]) if vis is not None else 0
+                pad_t = (vis[1] - outer[1]) if vis is not None else 0
+                ow, oh = max(1, outer[2] - outer[0]), max(1, outer[3] - outer[1])
+                cur_vx, cur_vy = outer[0] + pad_l, outer[1] + pad_t
+                # 目标可见左上角 (tx, ty)，并保证整个外框（含不可见边）都不越出工作区
+                want_vx = max(wa[0] - pad_l, min(int(tx), wa[2] - ow - pad_l))
+                want_vy = max(wa[1] - pad_t, min(int(ty), wa[3] - oh - pad_t))
+                err_x, err_y = want_vx - cur_vx, want_vy - cur_vy
+                if abs(err_x) <= 1 and abs(err_y) <= 1:
+                    break
+                dpr = max(1.0, float(self.float_log_win.devicePixelRatioF() or scr_obj.devicePixelRatio() or 1.0))
+                self.float_log_win.move(self.float_log_win.pos() + _QPoint(int(round(err_x / dpr)), int(round(err_y / dpr))))
+                self.float_log_win.pos()
         except Exception:
             pass
 
@@ -681,23 +773,27 @@ class MainWindow(QMainWindow):
         if has_custom_size and isinstance(geo, list) and len(geo) == 4:
             x, y = int(geo[0]), int(geo[1])
         else:
-            # 默认放在游戏窗口左下角（更小尺寸，避开画面中央与主要功能图标）
+            # 默认位置先给左上角近似值，后面 _place_log_float_default_corner 会用物理像素精确对齐
             try:
                 cr = get_client_rect(self.bound_hwnd) if self.bound_hwnd > 0 else None
                 if cr is not None and not getattr(cr, "is_minimized", False) and cr.width >= 400:
-                    x = int(cr.left + 14)
-                    y = int(cr.top + cr.height - h - 14)
+                    dpr = max(1.0, float((self.float_log_win.screen() or QGuiApplication.primaryScreen()).devicePixelRatio() or 1.0))
+                    x = int(cr.left / dpr)
+                    y = int(cr.top / dpr)
                 else:
                     scr = QGuiApplication.primaryScreen().availableGeometry()
-                    x, y = int(scr.x() + 20), int(scr.y() + scr.height() - h - 20)
+                    x, y = int(scr.x() + 20), int(scr.y() + 20)
             except Exception:
                 x, y = 120, 120
         self.float_log_win.resize(w, h)
         self.float_log_win.move(x, y)
-        if not (has_custom_size and isinstance(geo, list) and len(geo) == 4):
-            # 非用户自定义坐标时，校准外框偏移使客户区精确对齐左下角目标 (x, y)
+        if has_custom_size and isinstance(geo, list) and len(geo) == 4:
+            # 非默认位置时才先按保存坐标放置（仅作初始定位，随后弹出的 _place_log_float_default_corner 会覆盖为左上角对齐）
             cur_geo = self.float_log_win.geometry()
             self.float_log_win.move(x + (x - cur_geo.left()), y + (y - cur_geo.top()))
+        else:
+            # 无自定义几何记录时，统一默认贴在游戏窗口左上角对齐（物理像素 SetWindowPos，不越界、不抢焦点）
+            self._place_log_float_default_corner(compact=False)
 
         # 应用半透明并同步设置面板控件显示（不触发信号重复写盘）
         alpha = max(0.45, min(1.0, float(self.settings.get("log_float_opacity", 0.88) or 0.88)))

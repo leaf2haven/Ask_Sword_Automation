@@ -731,7 +731,10 @@ def meta_state_running(meta: dict | None) -> bool:
 
 
 class FloatingLogWindow(QWidget):
-    """独立置顶日志窗口：带系统标题栏（最小化、最大化、关闭按钮）与任务栏入口，不被游戏窗口覆盖。"""
+    """独立置顶日志窗口：带系统标题栏（最小化、最大化、收回按钮）与任务栏入口，不被游戏窗口覆盖。
+
+    右上角系统「关闭(X)」按钮不退出也不隐藏窗口，效果等同于顶栏「收回」（收回到 APP 底部并收起为小横条）。
+    """
 
     def __init__(self, controller) -> None:
         super().__init__(None)
@@ -786,6 +789,10 @@ class FloatingLogWindow(QWidget):
         if getattr(self.ctx, "_main_closing", False):
             event.accept()
             return
-        # 点系统关闭按钮不退出助手：转为「隐藏窗口」，底部工具条可一键恢复
+        # 点右上角系统叉号：不隐藏、不退出，行为与「收回」按钮完全一致（收回到 APP 底部并折叠为小横条）
         event.ignore()
-        self.ctx.hide_log_window()
+        lp = getattr(self.ctx, "log_panel", None)
+        if lp is not None and hasattr(lp, "_dock_back_to_app"):
+            lp._dock_back_to_app()
+        elif hasattr(self.ctx, "dock_log_panel"):
+            self.ctx.dock_log_panel(persist=False)
