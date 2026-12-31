@@ -1,7 +1,7 @@
 """一键构建 Windows 双击即用发布包（PyInstaller onedir + 单一通用压缩包）。
 
 发布压缩包同时内置 start_app.bat 与 剑行助手.exe 两种入口，附统一的启动提示 txt：
-  - zip 基础名：JianXingHelper_v{APP_VERSION}.zip（中文展示名 label 为 剑行助手_v{APP_VERSION}.zip）
+  - zip 文件名（中文命名）：剑行助手_v{APP_VERSION}.zip（GitHub Release 上传时同时写入 label 同名）
   - 包内启动提示 txt：双击start_app.bat或剑行助手.exe运行程序.txt（附简明启动说明）
 
 用法（在项目根目录执行）：
@@ -22,8 +22,7 @@ sys.path.insert(0, str(APP_DIR))
 from app_core.config import APP_VERSION  # noqa: E402
 
 APP_NAME = "剑行助手"
-ZIP_ASCII_NAME = f"JianXingHelper_v{APP_VERSION}.zip"
-ZIP_CN_LABEL = f"剑行助手_v{APP_VERSION}.zip"
+ZIP_CN_NAME = f"剑行助手_v{APP_VERSION}.zip"
 REMINDER_TXT_NAME = "双击start_app.bat或剑行助手.exe运行程序.txt"
 
 
@@ -169,7 +168,7 @@ def main() -> list[Path]:
 
     # 先把单一 zip 输出到 dist，再由发布流程原封不动拷入根目录 Release/（Release/ 与线上附件字节一致）
     work_dist.mkdir(parents=True, exist_ok=True)
-    zip_path = pack_zip(app_out, work_dist / ZIP_ASCII_NAME)
+    zip_path = pack_zip(app_out, work_dist / ZIP_CN_NAME)
 
     for old_zip in work_dist.glob("*.zip"):
         if old_zip != zip_path:
