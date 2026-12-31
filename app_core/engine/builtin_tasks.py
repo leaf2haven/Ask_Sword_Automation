@@ -1402,51 +1402,245 @@ class MxzDailyRunner:
         self._run_timed_rapid(hwnd, dry_run)
         self._run_timed("大千古界返回灭星舟主页", self._leave_daqian_to_main, hwnd, dry_run)
 
+    def _direct_tap(self, cx: int, cy: int, cr, hwnd, dry_run: bool, desc: str = "") -> None:
+        """大千古界专用直线落指：直接点客户区 (cx,cy) 一次，不触发全局弹窗防护重复扫屏、不来回搬鼠标，鼠标轨迹干净利落。"""
+        if dry_run or not hwnd:
+            self.log("INFO", f"[试运行] {desc or '点击'} → 客户区 ({int(cx)}, {int(cy)})")
+            return
+        self.mouse.click_screen(int(cr.left) + int(cx), int(cr.top) + int(cy))
+        if desc:
+            self.log("INFO", f"已点击 {desc} → 客户区 ({int(cx)}, {int(cy)})")
+
+    def _rapid_reward_overlay_open(self, img, cr) -> bool:
+        """快速探索/探索收益奖励弹窗轻量判据：毫秒级「恭喜获得」标题模板 + 底部「点击空白…」单次小条 OCR（不跑多区域大 OCR）。"""
+        m = self._find_tpl(img, "恭喜获得标题.png", threshold=0.78, roi=self._scale_roi((620, 125, 490, 130), cr))
+        if m is not None:
+            return True
+        txt = self._ocr_text_in(img, cr, (600, 890, 560, 72))
+        return (
+            ("点击空白" in txt and ("关闭" in txt or "消失" in txt))
+            or "空白区域关闭" in txt
+            or "空白处关闭" in txt
+        )
+
+    def _close_rapid_reward_strict(self, hwnd, dry_run: bool, context: str, wait_appear: float = 3.0, max_clicks: int = 8) -> bool:
+        """奖励弹窗专用直线关窗：弹窗开着时只点左下角空白处 (602,955) 直到关闭，绝不点在面板/返回箭头图标上，绝不乱移鼠标。"""
+        prev = self._popup_guard_busy
+        self._popup_guard_busy = True  # 关窗期间屏蔽全局防护，防止重复扫屏与多余移动
+        try:
+            t0 = time.monotonic()
+            appeared = False
+            while time.monotonic() - t0 < wait_appear:
+                self._check_stop()
+                im, cr = self._grab(hwnd)
+                if self._rapid_reward_overlay_open(im, cr):
+                    appeared = True
+                    break
+                self._sleep(0.2, dry_run=dry_run, scale=False)
+            if not appeared:
+                im, cr = self._grab(hwnd)
+                return not self._rapid_reward_overlay_open(im, cr)
+
+            for click_no in range(1, max_clicks + 1):
+                self._check_stop()
+                im, cr = self._grab(hwnd)
+                if not self._rapid_reward_overlay_open(im, cr):
+                    self._sleep(0.2, dry_run=dry_run, scale=False)
+                    im2, cr2 = self._grab(hwnd)
+                    if not self._rapid_reward_overlay_open(im2, cr2):
+                        self.log("INFO", f"{context}：已点左下角空白处关闭奖励弹窗（共点击 {click_no - 1} 次）")
+                        return True
+                    continue
+                bx, by = self._reward_blank_pt_ref
+                sx, sy = self._sx_sy(cr)
+                self._direct_tap(int(round(bx * sx)), int(round(by * sy)), cr, hwnd, dry_run,
+                                 f"{context}：点左下角空白处(第 {click_no} 击)")
+                self._sleep(0.38, dry_run=dry_run, scale=False)
+
+            im_end, cr_end = self._grab(hwnd)
+            ok = not self._rapid_reward_overlay_open(im_end, cr_end)
+            if not ok:
+                self.log("WARN", f"{context}：多次点击左下空白后奖励弹窗仍未关闭")
+            return ok
+        finally:
+            self._popup_guard_busy = prev
+
     def _do_daqian_chest(self, hwnd, dry_run: bool) -> None:
-        # 4.1 探索等阶宝箱 → 领取挂机收益
-        self.log("INFO", "4.1 点击「探索等阶」宝箱领取挂机收益")
-        img, cr = self._grab(hwnd)
-        chest = self._find_tpl(img, "探索等阶宝箱_大千古界.png", threshold=0.60, roi=self._scale_roi((680, 620, 370, 280), cr))
+        # 4.1 直线顺序：点下方探索等级宝箱 → 点「领取」（可点才有）→ 点左下角空白关奖励弹窗 → 回大千古界主页
+        self.log("INFO", "4.1 探索等级挂机收益：点宝箱 → 点领取 → 左下空白关奖励弹窗")
+        im0, cr0 = self._grab(hwnd)
+        if self._rapid_reward_overlay_open(im0, cr0):
+            self._close_rapid_reward_strict(hwnd, dry_run, context="探索宝箱前残留奖励弹窗", wait_appear=0.3, max_clicks=4)
+        im0, cr0 = self._grab(hwnd)
+        if self._reward_popup_open(im0, cr0):
+            bx, by = self._reward_blank_pt_ref
+            sx, sy = self._sx_sy(cr0)
+            self._direct_tap(int(round(bx * sx)), int(round(by * sy)), cr0, hwnd, dry_run, "点左下角空白关闭残留收益面板")
+            self._sleep(0.4, dry_run=dry_run, scale=False)
+
+        im_c, cr_c = self._grab(hwnd)
+        chest = self._find_tpl(im_c, "探索等阶宝箱_大千古界.png", threshold=0.60, roi=self._scale_roi((680, 620, 370, 280), cr_c))
         if chest is not None:
-            self._click(chest.center[0], chest.center[1], cr, hwnd, dry_run, "「探索等阶」宝箱(模板)")
+            cx_c, cy_c = int(chest.center[0]), int(chest.center[1])
         else:
-            items = self._daqian_ocr_items(img, cr)
-            it, _ = self._find_text(items, "探索等阶")
+            items_c = self._ocr(im_c, roi=self._scale_roi((680, 660, 370, 160), cr_c))
+            it, _ = self._find_text(items_c, "探索等阶")
             if it is not None:
-                self._click(it.center_x, it.center_y - int(65 * (cr.height / REF_H)), cr, hwnd, dry_run, "「探索等阶」文字上方宝箱")
+                cx_c, cy_c = int(it.center_x), int(it.center_y - 65 * self._sx_sy(cr_c)[1])
             else:
-                self._click_ref(863, 752, cr, hwnd, dry_run, "「探索等阶」宝箱(参考坐标)")
+                cx_c, cy_c = 863, 752
+        self._direct_tap(cx_c, cy_c, cr_c, hwnd, dry_run, "下方「探索等级/探索等阶」宝箱")
+
+        # 等收益面板打开
         self._poll_until(hwnd, self._reward_popup_open, timeout=2.5, dry_run=dry_run, interval=0.2)
-        n = self._claim_reward_popup(hwnd, dry_run)
-        self.log("INFO", f"探索等阶挂机收益领取点击次数：{n}" if n else "探索收益窗口未发现可点领取按钮，直接关闭窗口")
-        self._close_reward_popup(hwnd, dry_run)
+        im_p, cr_p = self._grab(hwnd)
+        # 在收益面板按钮区域找可点的黄色/蓝色「领取」按钮（实测位于 (862,807)，兼容 (861,652) 布局）
+        btn_items = self._ocr(im_p, roi=self._scale_roi((750, 570, 230, 285), cr_p))
+        lq_it = next(
+            (x for x in btn_items
+             if "领取" in _compact(getattr(x, "text", "")) and len(_compact(getattr(x, "text", ""))) <= 4
+             and self._btn_is_enabled_color(im_p, int(x.center_x), int(x.center_y))),
+            None,
+        )
+        if lq_it is not None:
+            self._direct_tap(int(lq_it.center_x), int(lq_it.center_y), cr_p, hwnd, dry_run, "探索收益面板「领取」按钮")
+            # 领取后弹出奖励弹窗 → 点左下角空白处关闭
+            self._close_rapid_reward_strict(hwnd, dry_run, context="探索收益领取奖励弹窗", wait_appear=2.5, max_clicks=6)
+        else:
+            self.log("INFO", "探索收益面板当前无可点的「领取」按钮（收益未产出或已领），直接关闭面板")
+
+        # 点领取后若收益详情面板还开着，只点 1 次左下角空白关闭它回到主页（详情窗关闭只需 1 击）
+        im_d, cr_d = self._grab(hwnd)
+        if self._reward_popup_open(im_d, cr_d):
+            bx, by = self._reward_blank_pt_ref
+            sx_d, sy_d = self._sx_sy(cr_d)
+            self._direct_tap(int(round(bx * sx_d)), int(round(by * sy_d)), cr_d, hwnd, dry_run, "点左下角空白关闭探索收益详情面板")
+            self._sleep(0.35, dry_run=dry_run, scale=False)
+
+        im_f, cr_f = self._grab(hwnd)
+        if not self._is_in_daqian(im_f, cr_f):
+            self._enter_daqian(hwnd, dry_run)
 
     def _run_timed_rapid(self, hwnd, dry_run: bool) -> None:
-        # 4.2 快速探索：准备阶段与每一次探索分别计时（互不重叠）
-        self.log("INFO", "4.2 开始执行「快速探索」（按今日实际剩余次数与道具情况自动完成）")
-        prep_ok, left0 = self._run_timed("快速探索准备与次数读取", self._rapid_prepare, hwnd, dry_run)
+        # 4.2 严格按用户流程直线循环：主页检测快速探索并读次数 → 点快速探索 → 点黄色确认 → 点左下空白关奖励窗，直到次数用完
+        self.log("INFO", "4.2 快速探索：先回主页确认无奖励窗并读取剩余次数")
+        prep_ok, left0 = self._rapid_prepare(hwnd, dry_run)
         if not prep_ok:
             return
         if left0 == 0:
-            self.log("INFO", "识别到快速探索剩余次数为 0/3，跳过快速探索")
+            self.log("INFO", "大千古界主页显示快速探索剩余次数已为 0，跳过快速探索（无需点灰色确认钮）")
             return
-        target = max(0, min(12, int(left0))) if left0 is not None else 5
-        self.log("INFO", f"当前快速探索目标完成次数：{target} 次（识别剩余 {left0 if left0 is not None else '未知'} 次）")
-        done_rapid = 0
-        fails_no_confirm = 0
-        attempt_no = 0
-        max_attempts = target + 6
-        while done_rapid < target and attempt_no < max_attempts:
+
+        target = max(0, min(12, int(left0))) if left0 is not None else 3
+        self.log("INFO", f"主页识别到快速探索剩余 {target} 次，开始逐次消耗…")
+        done = 0
+        no_progress_streak = 0
+        max_attempts = target + 4
+
+        for attempt in range(1, max_attempts + 1):
             self._check_stop()
-            attempt_no += 1
-            action, done_rapid, fails_no_confirm = self._run_timed(
-                f"快速探索第 {done_rapid + 1} 次（确认+结算关窗）",
-                self._do_one_rapid, hwnd, dry_run, done_rapid + 1, target, done_rapid, fails_no_confirm,
-            )
-            if action == "break":
+            if done >= target:
+                break
+            im_h, cr_h = self._grab(hwnd)
+            if self._rapid_reward_overlay_open(im_h, cr_h):
+                self._close_rapid_reward_strict(hwnd, dry_run, context="下一轮快速探索前残留奖励弹窗")
+                im_h, cr_h = self._grab(hwnd)
+            if not self._is_in_daqian(im_h, cr_h):
+                self.log("WARN", "当前不在大千古界页面，重新进入大千古界")
+                if not self._enter_daqian(hwnd, dry_run):
+                    break
+                im_h, cr_h = self._grab(hwnd)
+
+            cur_left = self._read_rapid_left(im_h, cr_h)
+            if cur_left == 0:
+                self.log("INFO", "主页快速探索剩余次数已为 0，全部消耗完毕")
+                break
+            before_left = cur_left if cur_left is not None else (target - done)
+
+            rapid_pt = self._find_rapid_icon(im_h, cr_h)
+            if rapid_pt is None:
+                its_l = self._ocr(im_h, roi=self._scale_roi((920, 795, 280, 120), cr_h))
+                lab = next((x for x in its_l if "快速探索" in _compact(getattr(x, "text", ""))), None)
+                if lab is not None:
+                    rapid_pt = (int(lab.center_x), int(lab.center_y - 43 * self._sx_sy(cr_h)[1]))
+            if rapid_pt is None:
+                self.log("WARN", "主页未能定位到快速探索按钮，停止本轮以防乱点")
                 break
 
-        self.log("INFO", f"快速探索阶段结束：实际完成有效快速探索 {done_rapid} 次")
+            self._direct_tap(rapid_pt[0], rapid_pt[1], cr_h, hwnd, dry_run, f"快速探索按钮(第 {done + 1} 次)")
+
+            # 等待待确认框：黄色确认则点；灰色确认或剩余 0 则点蓝色「取消」退出并结束
+            clicked_confirm = False
+            cancel_and_end = False
+            t_c0 = time.monotonic()
+            while time.monotonic() - t_c0 < 4.0:
+                self._check_stop()
+                im_c, cr_c = self._grab(hwnd)
+                if self._rapid_reward_overlay_open(im_c, cr_c):
+                    clicked_confirm = True  # 未弹确认直接出奖励窗的极少数情况
+                    break
+                info = self._read_rapid_confirm_dialog(im_c, cr_c)
+                if info["is_dialog"]:
+                    grey_or_zero = (
+                        info["left_in_dialog"] == 0
+                        or (info["confirm_pos"] is not None and not info["confirm_enabled"])
+                        or info["confirm_pos"] is None
+                    )
+                    if grey_or_zero:
+                        self.log("INFO", f"待确认框确认按钮已变灰/剩余次数 {info['left_in_dialog']}，点击蓝色「取消」退出待确认页并结束")
+                        cp = info["cancel_pos"]
+                        self._direct_tap(cp[0], cp[1], cr_c, hwnd, dry_run, "待确认框蓝色「取消」按钮")
+                        self._sleep(0.5, dry_run=dry_run, scale=False)
+                        cancel_and_end = True
+                        break
+                    cx_y, cy_y = info["confirm_pos"]
+                    self._direct_tap(cx_y, cy_y, cr_c, hwnd, dry_run, "待确认框黄色「确认」按钮")
+                    clicked_confirm = True
+                    break
+                self._sleep(0.2, dry_run=dry_run, scale=False)
+
+            if cancel_and_end:
+                break
+            if not clicked_confirm:
+                im_x, cr_x = self._grab(hwnd)
+                info_x = self._read_rapid_confirm_dialog(im_x, cr_x)
+                if info_x["is_dialog"]:
+                    cp_x = info_x["cancel_pos"]
+                    self._direct_tap(cp_x[0], cp_x[1], cr_x, hwnd, dry_run, "超时未响应待确认框点「取消」退出")
+                    self._sleep(0.4, dry_run=dry_run, scale=False)
+                no_progress_streak += 1
+                self.log("WARN", f"第 {attempt} 轮未识别到可点的黄色确认按钮（连续异常 {no_progress_streak} 次）")
+                if no_progress_streak >= 2:
+                    break
+                continue
+
+            self._close_rapid_reward_strict(hwnd, dry_run, context=f"第 {done + 1} 次快速探索奖励弹窗", wait_appear=3.0, max_clicks=8)
+
+            # 若奖励窗下方还叠着探索收益详情面板，同样只点左下空白关闭
+            im_d, cr_d = self._grab(hwnd)
+            if self._reward_popup_open(im_d, cr_d):
+                bx, by = self._reward_blank_pt_ref
+                sx_d, sy_d = self._sx_sy(cr_d)
+                self._direct_tap(int(round(bx * sx_d)), int(round(by * sy_d)), cr_d, hwnd, dry_run, "点左下角空白关闭残留收益详情面板")
+                self._sleep(0.3, dry_run=dry_run, scale=False)
+
+            done += 1
+            im_n, cr_n = self._grab(hwnd)
+            after_left = self._read_rapid_left(im_n, cr_n)
+            if after_left is not None and before_left is not None and after_left >= before_left:
+                no_progress_streak += 1
+                self.log("WARN", f"第 {attempt} 轮点确认后剩余次数未减少（{before_left}→{after_left}）")
+                if no_progress_streak >= 2:
+                    self.log("WARN", "连续 2 次次数未减少，结束快速探索防止无效重复点击")
+                    break
+            else:
+                no_progress_streak = 0
+                self.log("SUCCESS", f"快速探索已完成 {done}/{target} 次（当前剩余 {after_left if after_left is not None else '未知'} 次）")
+            if after_left == 0:
+                self.log("INFO", "快速探索次数已全部用完")
+                break
+
+        self.log("INFO", f"快速探索阶段结束：实际完成 {done} 次快速探索")
 
     def _has_rapid_feature(self, img, cr) -> bool:
         """判断当前账号大千古界主页是否拥有「快速探索」功能按钮（有些用户没有此功能）。"""
@@ -1456,164 +1650,60 @@ class MxzDailyRunner:
         return any("快速探索" in _compact(getattr(x, "text", "")) or "速探索" in _compact(getattr(x, "text", "")) for x in its)
 
     def _rapid_prepare(self, hwnd, dry_run: bool) -> tuple[bool, int | None]:
-        if not self._ensure_daqian_home(hwnd, dry_run):
-            self.log("WARN", "大千古界主页未就绪，跳过快速探索阶段")
-            return False, None
+        """快速探索前直线准备：回大千古界主页、确保无奖励弹窗遮挡、检测有无快速探索按钮并读剩余次数。"""
         im0, cr0 = self._grab(hwnd)
-        if self._is_reward_overlay(im0, cr0) or self._reward_popup_open(im0, cr0):
-            self.close_reward_window_fast(hwnd, dry_run, context="快速探索前清理奖励窗")
-            im0, cr0 = self._grab(hwnd)
-        if not self._has_rapid_feature(im0, cr0):
-            self.log("INFO", "大千古界主页未检测到「快速探索」按钮（该账号未开启此功能或当日未出现），跳过快速探索")
+        if self._rapid_reward_overlay_open(im0, cr0):
+            self._close_rapid_reward_strict(hwnd, dry_run, context="快速探索前残留奖励弹窗", wait_appear=0.3, max_clicks=4)
+        im1, cr1 = self._grab(hwnd)
+        if not self._is_in_daqian(im1, cr1):
+            if not self._enter_daqian(hwnd, dry_run):
+                self.log("WARN", "大千古界主页未就绪，跳过快速探索阶段")
+                return False, None
+            im1, cr1 = self._grab(hwnd)
+        if not self._has_rapid_feature(im1, cr1):
+            self.log("INFO", "大千古界主页未检测到「快速探索」按钮（该账号未开启此功能），跳过快速探索")
             return False, None
-        left0 = self._read_rapid_left(im0, cr0)
-        return True, left0
+        return True, self._read_rapid_left(im1, cr1)
 
-    def _close_rapid_reward_strict(self, hwnd, dry_run: bool, context: str) -> bool:
-        """快速探索结算奖励窗专用关闭：统一只点左下角真空白 `(602,955)` 直到奖励窗真关闭，绝不点在弹窗面板或返回箭头图标上。"""
-        prev = self._popup_guard_busy
-        self._popup_guard_busy = True
-        try:
-            self.close_reward_window_fast(hwnd, dry_run, context=context, max_rounds=8, wait_appear=2.5)
-            for extra in range(6):
-                self._check_stop()
-                im_c, cr_c = self._grab(hwnd)
-                has_ov = self._is_reward_overlay(im_c, cr_c)
-                has_dt = self._reward_popup_open(im_c, cr_c)
-                # 底部提示文字兜底识别「点击空白…」仍在屏幕上也视为弹窗未关
-                if not has_ov and not has_dt:
-                    bt = self._ocr_text_in(im_c, cr_c, (590, 880, 560, 85))
-                    has_ov = ("点击空白" in bt and ("关闭" in bt or "消失" in bt))
-                # 若残留的是带取消/确定按钮的模态框，走取消按钮而非点空白
-                if not has_ov and not has_dt:
-                    if self._dismiss_modal_confirm_if_open(hwnd, im_c, cr_c, dry_run, f"{context}：点「取消」关闭残留确认框"):
-                        self._sleep(0.25, dry_run=dry_run, scale=False)
-                        continue
-                    return True
-                self._click_reward_blank(cr_c, hwnd, dry_run,
-                                         f"{context}：继续点左下真空白关窗(第 {extra + 1} 击)", alt=(extra >= 2 and extra % 2 == 1))
-                self._sleep(0.25, dry_run=dry_run, scale=False)
-            im_end, cr_end = self._grab(hwnd)
-            return not (self._is_reward_overlay(im_end, cr_end) or self._reward_popup_open(im_end, cr_end))
-        finally:
-            self._popup_guard_busy = prev
-
-    def _do_one_rapid(self, hwnd, dry_run: bool, i: int, target: int, done_rapid: int, fails_no_confirm: int) -> tuple[str, int, int]:
-        if not self._ensure_daqian_home(hwnd, dry_run):
-            self.log("WARN", "无法回到大千古界主界面，提前结束快速探索")
-            return "break", done_rapid, fails_no_confirm
-
-        img0, cr0 = self._grab(hwnd)
-        # 点快速探索按钮前必须确认当前没有任何奖励弹窗开着
-        if self._is_reward_overlay(img0, cr0) or self._reward_popup_open(img0, cr0):
-            self._close_rapid_reward_strict(hwnd, dry_run, context="快速探索点击前残留奖励窗")
-            im_g, cr_g = self._grab(hwnd)
-            if self._is_reward_overlay(im_g, cr_g) or not self._is_daqian_home(im_g, cr_g):
-                self.log("WARN", "奖励弹窗仍遮挡主页，本轮暂不点快速探索按钮，先恢复主页")
-                self._ensure_daqian_home(hwnd, dry_run)
-                return "continue", done_rapid, fails_no_confirm
-            img0, cr0 = self._grab(hwnd)
-
-        before_left = self._read_rapid_left(img0, cr0)
-        if before_left == 0:
-            self.log("INFO", "快速探索剩余次数已为 0，结束快速探索")
-            return "break", done_rapid, fails_no_confirm
-
-        rapid_pt = self._find_rapid_icon(img0, cr0)
-        if rapid_pt is not None:
-            self._click(rapid_pt[0], rapid_pt[1], cr0, hwnd, dry_run, f"快速探索圆形图标(第 {i} 次有效执行尝试)")
-        else:
-            # 模板受悬停影响没配上时按 OCR 标签上方圆钮中心点击，绝不盲点 (1041,800)
-            its_l = self._ocr(img0, roi=self._scale_roi((920, 795, 280, 120), cr0))
-            lab_it = next((x for x in its_l if "快速探索" in _compact(getattr(x, "text", ""))), None)
-            if lab_it is None:
-                self.log("WARN", "本轮未定位到快速探索按钮（可能被未关奖励窗遮挡），先清理遮挡并恢复大千古界主页")
-                im_blk, cr_blk = self._grab(hwnd)
-                if self._is_reward_overlay(im_blk, cr_blk) or self._reward_popup_open(im_blk, cr_blk):
-                    self._close_rapid_reward_strict(hwnd, dry_run, context="快速探索按钮被残留奖励窗遮挡")
-                self._ensure_daqian_home(hwnd, dry_run)
-                return "continue", done_rapid, fails_no_confirm
-            sx_l, sy_l = self._sx_sy(cr0)
-            self._click(int(lab_it.center_x), int(lab_it.center_y - 43 * sy_l), cr0, hwnd, dry_run,
-                        f"快速探索标签上方圆钮(OCR定位，第 {i} 次)")
-        # 立即把鼠标移离快速探索图标，停到左下角真空白处（绝不放到 (640,450) 奖励面板左部区域）
-        self._park_mouse(cr0, hwnd, self._reward_blank_pt_ref)
-        self._sleep(0.6, dry_run=dry_run)
-
-        clicked_confirm = False
-        blocked_by_overlay = False
-        deadline = time.monotonic() + 4.0
-        while True:
-            self._check_stop()
-            img_c, cr_c = self._grab(hwnd)
-            if self._is_reward_overlay(img_c, cr_c):
-                self._click_reward_blank(cr_c, hwnd, dry_run, "点左下真空白处关闭残留结算窗后再重试快速探索")
-                self._sleep(0.4, dry_run=dry_run)
-                blocked_by_overlay = True
-                break
-
-            c_items = self._ocr(img_c, roi=self._scale_roi((680, 520, 350, 90), cr_c))
-            all_ctxt = "".join(_compact(getattr(x, "text", "")) for x in c_items)
-            if re.search(r"(?:剩余次数|次数)[:：]?0\s*/\s*\d+", all_ctxt):
-                self.log("INFO", "确认弹窗显示今日快速探索剩余次数为 0，结束快速探索")
-                if not self._dismiss_modal_confirm_if_open(hwnd, img_c, cr_c, dry_run, "点确认框「取消」按钮关闭 0 次提示"):
-                    self._click_ref(742, 622, cr_c, hwnd, dry_run, "点确认框「取消」参考坐标关闭 0 次提示")
-                blocked_by_overlay = True
-                break
-
-            m_cfm = self._find_dialog_confirm_btn(img_c, cr_c)
-            if m_cfm is not None:
-                self._click(m_cfm.center[0], m_cfm.center[1], cr_c, hwnd, dry_run, f"快速探索「确认」按钮(第 {i} 次)")
-                clicked_confirm = True
-                break
-            if time.monotonic() >= deadline:
-                break
-            self._sleep(0.25, dry_run=dry_run)
-
-        if not clicked_confirm:
-            if blocked_by_overlay:
-                return "continue", done_rapid, fails_no_confirm
-            fails_no_confirm += 1
-            if fails_no_confirm >= 2:
-                self.log("INFO", "连续未弹出快速探索确认窗口（今日次数已用完或无快速探索道具），正常结束快速探索")
-                return "break", done_rapid, fails_no_confirm
-            self.log("WARN", "未识别到快速探索确认弹窗，清理可能的残留弹窗后重试一次")
-            img_f, cr_f = self._grab(hwnd)
-            if not self._dismiss_modal_confirm_if_open(hwnd, img_f, cr_f, dry_run, "点「取消」关闭未响应确认框"):
-                self._click_blank_close(cr_f, hwnd, dry_run, "点左下返回位清理未识别弹窗")
-            return "continue", done_rapid, fails_no_confirm
-
-        fails_no_confirm = 0
-        # 点确认后不再把鼠标停到弹窗左部 (640,460)，直接点左下角真空白 (602,955) 关窗，确认真关掉且回到主页后再读次数
-        self._close_rapid_reward_strict(hwnd, dry_run, context=f"第 {i} 次快速探索结算")
-        im_chk, cr_chk = self._grab(hwnd)
-        if self._is_reward_overlay(im_chk, cr_chk) or not self._is_daqian_home(im_chk, cr_chk):
-            self._close_rapid_reward_strict(hwnd, dry_run, context=f"第 {i} 次快速探索残留结算窗")
-            self._ensure_daqian_home(hwnd, dry_run)
-        im_chk2, cr_chk2 = self._grab(hwnd)
-        if self._is_reward_overlay(im_chk2, cr_chk2) or self._reward_popup_open(im_chk2, cr_chk2):
-            self.log("WARN", f"第 {i} 次快速探索结算窗仍未完全关闭，暂停点下一次，先继续关窗")
-            return "continue", done_rapid, fails_no_confirm
-        self._park_mouse(cr_chk2, hwnd, self._reward_blank_pt_ref)
-
-        im_after, cr_after = self._grab(hwnd)
-        after_left = self._read_rapid_left(im_after, cr_after)
-        if before_left is not None and after_left is not None and after_left >= before_left:
-            self.log("WARN", f"快速探索后剩余次数未减少（仍为 {after_left}），本次不计入完成，重试")
-            return "continue", done_rapid, fails_no_confirm
-        done_rapid += 1
-        self.log("SUCCESS", f"已完成 {done_rapid}/{target} 次快速探索（当前剩余 {after_left if after_left is not None else '未知'} 次）")
-        if after_left == 0:
-            return "break", done_rapid, fails_no_confirm
-        return "done", done_rapid, fails_no_confirm
+    def _read_rapid_confirm_dialog(self, img, cr) -> dict:
+        """一次小区域 OCR 读取快速探索待确认框：取消/确认中心、确认是否黄色可点、框内剩余次数（灰钮不再误点）。"""
+        items = self._ocr(img, roi=self._scale_roi((650, 495, 430, 190), cr))
+        cancel_pos, confirm_pos = None, None
+        left_in_dialog = None
+        all_txt = ""
+        for it in items:
+            t = _compact(getattr(it, "text", ""))
+            all_txt += t
+            if t == "取消" or (t.endswith("取消") and len(t) <= 4):
+                cancel_pos = (int(it.center_x), int(it.center_y))
+            elif t in ("确认", "确定") or (t.endswith("确认") and len(t) <= 4 and "取消" not in t):
+                confirm_pos = (int(it.center_x), int(it.center_y))
+            m = re.search(r"剩余次数\s*[:：]?\s*(\d+)", t)
+            if m:
+                left_in_dialog = int(m.group(1))
+        is_dialog = ("剩余次数" in all_txt) or ("取消" in all_txt and confirm_pos is not None)
+        sx, sy = self._sx_sy(cr)
+        confirm_enabled = self._btn_is_enabled_color(img, confirm_pos[0], confirm_pos[1]) if confirm_pos is not None else False
+        return {
+            "is_dialog": is_dialog,
+            "cancel_pos": cancel_pos or (int(round(742 * sx)), int(round(622 * sy))),
+            "confirm_pos": confirm_pos,
+            "confirm_enabled": confirm_enabled,
+            "left_in_dialog": left_in_dialog,
+        }
 
     def _leave_daqian_to_main(self, hwnd, dry_run: bool) -> None:
         # 返回灭星舟主界面（模板优先识别左下返回箭头，避免每轮多次大区域 OCR）
         self.log("INFO", "返回灭星舟主界面…")
         img_r, cr_r = self._grab(hwnd)
-        if self._is_reward_overlay(img_r, cr_r):
-            self._click_blank_close(cr_r, hwnd, dry_run, "关闭残留结算弹窗（左下返回图标）")
-        self._close_reward_popup(hwnd, dry_run, max_rounds=2)
+        if self._rapid_reward_overlay_open(img_r, cr_r):
+            self._close_rapid_reward_strict(hwnd, dry_run, context="离开大千古界前关闭残留奖励窗", wait_appear=0.3, max_clicks=4)
+        im_d, cr_d = self._grab(hwnd)
+        if self._reward_popup_open(im_d, cr_d):
+            bx, by = self._reward_blank_pt_ref
+            sx_d, sy_d = self._sx_sy(cr_d)
+            self._direct_tap(int(round(bx * sx_d)), int(round(by * sy_d)), cr_d, hwnd, dry_run, "点左下空白关残留收益面板")
+            self._sleep(0.3, dry_run=dry_run, scale=False)
         reached_main = False
         for _ in range(3):
             self._check_stop()
@@ -2756,25 +2846,44 @@ class HunfanRunner(DongtianRunner):
         t = self._ocr_text_in(img, cr, (590, 5, 260, 60))
         return "炼魂塔" in t
 
+    HF_ICON_TPL = "洞府-魂幡图标.png"
+    LUOPAN_ICON_TPL = "洞府-神秘罗盘图标.png"
+    HF_ICON_TH = 0.73    # 实机实测该模板在洞府主页匹配分 0.770~0.847，阈值 0.73 稳定不漏检（背景误配远低于此）
+    LUOPAN_TH = 0.85     # 实机实测神秘罗盘模板匹配分 0.998+
+
+    def _find_hf_entry_icon(self, img, cr):
+        """纯模板定位洞府主界面「魂幡」建筑图标（不再使用写死参考坐标盲点）。"""
+        m = self._find_tpl(img, self.HF_ICON_TPL, threshold=self.HF_ICON_TH, roi=self._scale_roi((350, 300, 950, 520), cr))
+        if m is None:
+            # 洞府地图横向平移时扩大到整个游戏画面内容区再纯模板找一次
+            m = self._find_tpl(img, self.HF_ICON_TPL, threshold=self.HF_ICON_TH, roi=self._scale_roi((60, 150, 1600, 700), cr))
+        return m
+
+    def _find_luopan_icon(self, img, cr):
+        """纯模板定位洞府主界面「神秘罗盘」图标（辅助区分建筑，避免把魂幡与罗盘混淆）。"""
+        return self._find_tpl(img, self.LUOPAN_ICON_TPL, threshold=self.LUOPAN_TH, roi=self._scale_roi((60, 100, 1600, 760), cr))
+
     def _enter_hf_home(self, hwnd, dry_run: bool) -> bool:
         self.ensure_dongfu_main(hwnd, dry_run)
-        for attempt in range(1, 3):
+        for attempt in range(1, 4):
             self._check_stop()
             img, cr = self._grab(hwnd)
-            items = self._ocr(img, roi=self._scale_roi((400, 350, 1150, 500), cr))
-            label = next((it for it in items if _compact(getattr(it, "text", "")) == "魂幡"), None)
-            if label is None:
-                label = next((it for it in items if "魂幡" in _compact(getattr(it, "text", "")) and len(_compact(it.text)) <= 8), None)
-            _, sy = self._sx_sy(cr)
-            if label is not None:
-                # 洞府主界面地图可能横向平移，始终按标签实时位置点上方建筑图标（约 44px）
-                self._click(label.center_x, label.center_y - int(round(44 * sy)), cr, hwnd, dry_run, "洞府主界面「魂幡」建筑图标")
+            m_hf = self._find_hf_entry_icon(img, cr)
+            m_lp = self._find_luopan_icon(img, cr)
+            if m_hf is not None:
+                # 直接点击魂幡图标模板中心（实测旗帜主体正中，一击进入魂幡主页）；神秘罗盘位置只作区分日志绝不点击
+                lp_note = f"，神秘罗盘图标另在 ({m_lp.center[0]},{m_lp.center[1]})" if m_lp is not None else ""
+                self.log("INFO", f"模板识别到「魂幡」图标中心 ({m_hf.center[0]},{m_hf.center[1]})（匹配分 {m_hf.score:.3f}{lp_note}），点击图标中心")
+                self._click(m_hf.center[0], m_hf.center[1], cr, hwnd, dry_run, "洞府主界面「魂幡」图标(模板中心)")
             else:
-                self._click_ref(self.HF_ENTRY_ICON_REF[0], self.HF_ENTRY_ICON_REF[1], cr, hwnd, dry_run, "洞府主界面「魂幡」入口(参考坐标)")
+                self.log("WARN", f"第 {attempt} 次未在洞府主页通过模板匹配到「魂幡」图标，按规则不执行固定坐标盲点")
             if self._poll_until(hwnd, self._in_hf_home, timeout=4.0, dry_run=dry_run, interval=0.25):
                 self.log("INFO", "已进入「魂幡」系统主页")
                 return True
-            self.log("WARN", f"第 {attempt} 次点击进入魂幡主页未确认成功，重试")
+            if m_hf is None:
+                self._sleep(0.6, dry_run=dry_run, scale=False)
+                continue
+            self.log("WARN", f"第 {attempt} 次点击魂幡模板图标后未确认进入魂幡主页，重新识别模板重试")
         return False
 
     def _enter_lht(self, hwnd, dry_run: bool) -> bool:

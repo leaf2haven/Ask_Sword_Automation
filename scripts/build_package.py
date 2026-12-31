@@ -1,8 +1,8 @@
-"""一键构建 Windows 双击即用发布包（PyInstaller onedir + 两个中文启动方式压缩包）。
+"""一键构建 Windows 双击即用发布包（PyInstaller onedir + 单一通用压缩包）。
 
-输出到项目根目录下的 `Release/` 文件夹（该目录已加入 .gitignore，不进入代码仓库；供本地测试与上传 GitHub Releases 使用）：
-  - 剑行助手_v1.0_双击exe启动.zip   （内含提醒文件「双击剑行助手.exe运行程序.txt」）
-  - 剑行助手_v1.0_双击bat启动.zip   （内含可启动 exe 的 GBK 编码 start_app.bat 与「双击start_app.bat运行程序.txt」）
+发布压缩包同时内置 start_app.bat 与 剑行助手.exe 两种入口，附统一的启动提示 txt：
+  - zip 基础名：JianXingHelper_v{APP_VERSION}.zip（中文展示名 label 为 剑行助手_v{APP_VERSION}.zip）
+  - 包内启动提示 txt：双击start_app.bat或剑行助手.exe运行程序.txt（附简明启动说明）
 
 用法（在项目根目录执行）：
     ..\\.venv\\Scripts\\python.exe scripts\\build_package.py
@@ -22,8 +22,9 @@ sys.path.insert(0, str(APP_DIR))
 from app_core.config import APP_VERSION  # noqa: E402
 
 APP_NAME = "剑行助手"
-ZIP_EXE_NAME = f"剑行助手_v{APP_VERSION}_双击exe启动.zip"
-ZIP_BAT_NAME = f"剑行助手_v{APP_VERSION}_双击bat启动.zip"
+ZIP_ASCII_NAME = f"JianXingHelper_v{APP_VERSION}.zip"
+ZIP_CN_LABEL = f"剑行助手_v{APP_VERSION}.zip"
+REMINDER_TXT_NAME = "双击start_app.bat或剑行助手.exe运行程序.txt"
 
 
 def git_tracked_templates() -> list[str]:
@@ -74,11 +75,23 @@ def write_clean_settings(folder: Path) -> None:
     )
 
 
-def pack_zip(src_folder: Path, zip_path: Path, extra_txt_name: str) -> Path:
-    """把文件夹内容压入 zip（顶层统一为 剑行助手/），并写入指定的 0 字节空提醒 txt。"""
+def write_reminder_txt(folder: Path) -> None:
+    content = (
+        "【剑行助手 v1.0 启动说明】\r\n"
+        "本压缩包内已包含完整运行环境，无需安装 Python。\r\n"
+        "启动方式一（优先推荐）：直接双击本文件夹下的 start_app.bat 运行。\r\n"
+        "启动方式二：也可以直接双击本文件夹下的 剑行助手.exe 运行。\r\n"
+        "提示：请保持整个解压文件夹完整使用，不要单独把程序拖出文件夹。第一次打开若弹出 Windows 蓝色提示窗口，点击「更多信息」再点「仍要运行」即可。\r\n"
+        "打开后点左下角「绑定游戏」，勾选任务后点「一键执行」，按 F9 或日志小窗顶部红色停止按钮可随时停止。\r\n"
+    )
+    (folder / REMINDER_TXT_NAME).write_bytes(content.encode("utf-8-sig"))
+
+
+def pack_zip(src_folder: Path, zip_path: Path) -> Path:
+    """把文件夹内容压入 zip（顶层统一为 剑行助手/），并写入统一的启动提示 txt。"""
     if zip_path.exists():
         zip_path.unlink()
-    reminder_arc = f"{APP_NAME}/{extra_txt_name}"
+    reminder_arc = f"{APP_NAME}/{REMINDER_TXT_NAME}"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for p in sorted(src_folder.rglob("*")):
             rel = p.relative_to(src_folder).as_posix()
@@ -87,11 +100,10 @@ def pack_zip(src_folder: Path, zip_path: Path, extra_txt_name: str) -> Path:
                 if not any(p.iterdir()):
                     zf.writestr(arcname.rstrip("/") + "/", b"")
             else:
-                if p.name == extra_txt_name:
+                if p.name == REMINDER_TXT_NAME:
                     continue
                 zf.write(p, arcname)
-        # 空提醒文件（0 字节，标题即指引）
-        zf.writestr(reminder_arc, b"")
+        zf.writestr(reminder_arc, (src_folder / REMINDER_TXT_NAME).read_bytes() if (src_folder / REMINDER_TXT_NAME).exists() else "".encode())
     print(f"[BUILD] 已生成：{zip_path}（{zip_path.stat().st_size / 1024 / 1024:.1f} MB）", flush=True)
     return zip_path
 
@@ -153,33 +165,18 @@ def main() -> list[Path]:
         shutil.copy2(tutorial_src, app_out / "docs" / "使用教程.md")
     write_clean_settings(app_out)
     write_packaged_bat(app_out)
+    write_reminder_txt(app_out)
 
-    # 根目录 Release 文件夹：放两份 zip + 两份已解压好可立即双击测试的文件夹（移动/替换旧内容）
-    release_dir = APP_DIR / "Release"
-    release_dir.mkdir(parents=True, exist_ok=True)
-    for old in release_dir.iterdir():
-        if old.is_dir():
-            shutil.rmtree(old)
-        else:
-            old.unlink()
+    # 先把单一 zip 输出到 dist，再由发布流程原封不动拷入根目录 Release/（Release/ 与线上附件字节一致）
+    work_dist.mkdir(parents=True, exist_ok=True)
+    zip_path = pack_zip(app_out, work_dist / ZIP_ASCII_NAME)
 
-    # 本地直接测试用：两份解压好的内容（exe 版与 bat 版共享同一可执行资源，提醒 txt 各自不同）
-    test_exe = release_dir / "测试_双击exe启动"
-    test_bat = release_dir / "测试_双击bat启动"
-    shutil.copytree(app_out, test_exe)
-    shutil.copytree(app_out, test_bat)
-    (test_exe / "双击剑行助手.exe运行程序.txt").write_bytes(b"")
-    (test_bat / "双击start_app.bat运行程序.txt").write_bytes(b"")
-
-    zip_exe = pack_zip(test_exe, release_dir / ZIP_EXE_NAME, "双击剑行助手.exe运行程序.txt")
-    zip_bat = pack_zip(test_bat, release_dir / ZIP_BAT_NAME, "双击start_app.bat运行程序.txt")
-
-    # 清理 dist 下旧的英文 zip（如有），保持发布文件统一集中在 Release 文件夹
     for old_zip in work_dist.glob("*.zip"):
-        old_zip.unlink()
+        if old_zip != zip_path:
+            old_zip.unlink()
 
-    print(f"[BUILD] 全部 Release 测试产物已放在：{release_dir}", flush=True)
-    return [zip_exe, zip_bat]
+    print(f"[BUILD] 单一打包压缩包已生成：{zip_path}", flush=True)
+    return [zip_path]
 
 
 if __name__ == "__main__":

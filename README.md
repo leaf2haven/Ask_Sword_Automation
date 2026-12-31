@@ -35,17 +35,15 @@
 
 ### 📦 方式一：打包版双击运行（普通用户推荐）
 
-**无需安装 Python，解压即用。** 在 **[Releases 最新发布页](https://github.com/leaf2haven/Ask_Sword_Automation/releases/latest)** 下方的 Assets 中，我们提供了两个中文命名的 Windows 压缩包（另外两个 `Source code` 为 GitHub 自动附带的源码压缩包），任选其一即可：
+**无需安装 Python，解压即用。** 前往 **[Releases 最新发布页](https://github.com/leaf2haven/Ask_Sword_Automation/releases/latest)**，在下方 Assets 中点击中文标题 **`剑行助手_v1.0.zip`** 下载打包压缩包（另外两个 `Source code` 是 GitHub 自动附带的源码压缩包）。完整解压后，下面两种启动方式任选一种即可：
 
 #### 1. 双击 `start_app.bat` 启动（优先推荐方式）
 
-1. 下载 **`剑行助手_v1.0_双击bat启动.zip`** 并完整解压到一个普通文件夹。
-2. 进入解压出的文件夹，**直接双击 `start_app.bat`** 即可启动助手（旁边还有空提醒文件 `双击start_app.bat运行程序.txt` 作提示）。
+进入解压出的文件夹，**直接双击 `start_app.bat`** 即可启动助手。
 
 #### 2. 双击 `剑行助手.exe` 启动
 
-1. 不想用 bat 的话，也可以下载 **`剑行助手_v1.0_双击exe启动.zip`** 并完整解压。
-2. **直接双击 `剑行助手.exe`** 即可启动（旁边附有 `双击剑行助手.exe运行程序.txt` 提醒文件）。
+也可以**直接双击同一文件夹下的 `剑行助手.exe`** 启动。文件夹内还附有 `双击start_app.bat或剑行助手.exe运行程序.txt` 启动提示说明供随时查看。
 
 #### 打开后三步上手
 
@@ -89,8 +87,6 @@
 | <img src="docs/readme_assets/app_batch_dark.png" width="500" alt="批量执行炫黑主题" /> | <img src="docs/readme_assets/app_settings_tutorial.png" width="500" alt="设置与使用教程" /> |
 
 ## 🌄 游戏场景掠影
-
-> 游戏画面已对左上角境界、右上角资源数量及左下角聊天玩家信息做马赛克处理，仅作功能场景展示。
 
 <div align="center">
 <img src="docs/readme_assets/game_world_map.jpg" width="900" alt="秘境大世界游戏场景" />

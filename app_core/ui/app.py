@@ -576,7 +576,40 @@ class MainWindow(QMainWindow):
             lp.set_body_visible(True)
         else:
             self.pop_log_panel(persist=False)
+        # 一键执行自动弹出的小窗统一默认放在游戏窗口左下角并采用更小巧的 320×280 尺寸，尽量不遮挡用户查看游戏图标
+        self._place_log_float_default_corner(compact=True)
         self._refresh_log_placeholder()
+
+    def _place_log_float_default_corner(self, compact: bool = False) -> None:
+        """把悬浮日志窗移动到游戏客户区左下角；compact=True 时恢复默认小尺寸 320×280。"""
+        try:
+            lp = self.log_panel
+            if compact:
+                w, h = 320, 280
+                lp.sp_float_w.blockSignals(True)
+                lp.sp_float_h.blockSignals(True)
+                lp.sp_float_w.setValue(w)
+                lp.sp_float_h.setValue(h)
+                lp.sp_float_w.blockSignals(False)
+                lp.sp_float_h.blockSignals(False)
+                self.float_log_win.resize(w, h)
+            else:
+                w, h = int(self.float_log_win.width()), int(self.float_log_win.height())
+
+            cr = get_client_rect(self.bound_hwnd) if self.bound_hwnd > 0 else None
+            if cr is not None and not getattr(cr, "is_minimized", False) and cr.width >= 400:
+                gx = int(cr.left + 14)
+                gy = int(cr.top + cr.height - h - 14)
+            else:
+                scr = QGuiApplication.primaryScreen().availableGeometry()
+                gx = int(scr.x() + 20)
+                gy = int(scr.y() + scr.height() - h - 20)
+            # Qt 的 move(x,y) 按窗口外框定位，补偿外框与客户区偏移，使窗口客户区精确落在目标左下角坐标
+            self.float_log_win.move(gx, gy)
+            cur_geo = self.float_log_win.geometry()
+            self.float_log_win.move(gx + (gx - cur_geo.left()), gy + (gy - cur_geo.top()))
+        except Exception:
+            pass
 
     def _toggle_log(self) -> None:
         self.log_panel.toggle_body()
@@ -639,28 +672,32 @@ class MainWindow(QMainWindow):
         self.log_panel.set_body_visible(True)
         self.float_log_win.set_topmost(self.log_panel.cb_topmost.isChecked())
 
-        # 尺寸：优先用新保存的 log_float_size；首次从旧长方形升级默认用 400×400 小正方形
+        # 尺寸：优先用新保存的 log_float_size；首次默认用 320×280 小巧尺寸
         size_cfg = self.settings.get("log_float_size")
         has_custom_size = isinstance(size_cfg, list) and len(size_cfg) == 2 and int(size_cfg[0]) >= 280 and int(size_cfg[1]) >= 240
-        w, h = (int(size_cfg[0]), int(size_cfg[1])) if has_custom_size else (400, 400)
+        w, h = (int(size_cfg[0]), int(size_cfg[1])) if has_custom_size else (320, 280)
 
         geo = self.settings.get("log_float_geometry")
         if has_custom_size and isinstance(geo, list) and len(geo) == 4:
             x, y = int(geo[0]), int(geo[1])
         else:
-            # 默认放在游戏窗口上方居中区域（半透明置顶；运行时自动鼠标穿透不挡点击）
+            # 默认放在游戏窗口左下角（更小尺寸，避开画面中央与主要功能图标）
             try:
                 cr = get_client_rect(self.bound_hwnd) if self.bound_hwnd > 0 else None
                 if cr is not None and not getattr(cr, "is_minimized", False) and cr.width >= 400:
-                    x = int(cr.left + max(0, (cr.width - w) // 2))
-                    y = int(cr.top + 12)
+                    x = int(cr.left + 14)
+                    y = int(cr.top + cr.height - h - 14)
                 else:
                     scr = QGuiApplication.primaryScreen().availableGeometry()
-                    x, y = int(scr.x() + (scr.width() - w) // 2), int(scr.y() + 60)
+                    x, y = int(scr.x() + 20), int(scr.y() + scr.height() - h - 20)
             except Exception:
                 x, y = 120, 120
-        self.float_log_win.move(x, y)
         self.float_log_win.resize(w, h)
+        self.float_log_win.move(x, y)
+        if not (has_custom_size and isinstance(geo, list) and len(geo) == 4):
+            # 非用户自定义坐标时，校准外框偏移使客户区精确对齐左下角目标 (x, y)
+            cur_geo = self.float_log_win.geometry()
+            self.float_log_win.move(x + (x - cur_geo.left()), y + (y - cur_geo.top()))
 
         # 应用半透明并同步设置面板控件显示（不触发信号重复写盘）
         alpha = max(0.45, min(1.0, float(self.settings.get("log_float_opacity", 0.88) or 0.88)))
