@@ -1,7 +1,8 @@
 """一键构建 Windows 双击即用发布包（PyInstaller onedir + 单一通用压缩包）。
 
 发布压缩包同时内置 start_app.bat 与 剑行助手.exe 两种入口，附统一的启动提示 txt：
-  - zip 文件名（中文命名）：剑行助手_v{APP_VERSION}.zip（GitHub Release 上传时同时写入 label 同名）
+  - zip 文件名（中文命名）：剑行助手_V{PKG_TAG}.zip，其中 PKG_TAG = V大版本号 + 两位年 + 两位月日（如 V1.0270102）
+    注意：仅压缩包与更新日志使用日期测试版名，代码内 APP_VERSION 保持大版本号（如 1.0）不动，避免触发老用户误更新提示。
   - 包内启动提示 txt：双击start_app.bat或剑行助手.exe运行程序.txt（附简明启动说明）
 
 用法（在项目根目录执行）：
@@ -9,6 +10,7 @@
 """
 from __future__ import annotations
 
+import datetime
 import json
 import shutil
 import subprocess
@@ -22,7 +24,9 @@ sys.path.insert(0, str(APP_DIR))
 from app_core.config import APP_VERSION  # noqa: E402
 
 APP_NAME = "剑行助手"
-ZIP_CN_NAME = f"剑行助手_v{APP_VERSION}.zip"
+# 测试包命名：大版本数字（APP_VERSION，如 1.0）+ 当年两位年（27）+ 两位月日（0102）→ V1.0270102
+PKG_TAG = f"V{APP_VERSION}{datetime.date.today().strftime('%y%m%d')}"
+ZIP_CN_NAME = f"剑行助手_{PKG_TAG}.zip"
 REMINDER_TXT_NAME = "双击start_app.bat或剑行助手.exe运行程序.txt"
 
 
@@ -76,7 +80,7 @@ def write_clean_settings(folder: Path) -> None:
 
 def write_reminder_txt(folder: Path) -> None:
     content = (
-        "【剑行助手 v1.0 启动说明】\r\n"
+        "【剑行助手 启动说明】\r\n"
         "本压缩包内已包含完整运行环境，无需安装 Python。\r\n"
         "启动方式一（优先推荐）：直接双击本文件夹下的 start_app.bat 运行。\r\n"
         "启动方式二：也可以直接双击本文件夹下的 剑行助手.exe 运行。\r\n"

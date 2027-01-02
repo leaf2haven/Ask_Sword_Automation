@@ -1134,6 +1134,15 @@ class MainWindow(QMainWindow):
                     activate_window(h_act)
                 except Exception:
                     pass
+        # 窗口防遮挡自动归位：放在弹出日志小窗之前，保证后续鼠标点击不被屏幕底边/任务栏截断，小窗也贴到新左上角
+        if bool(self.settings.get("auto_align_game_window", True)):
+            try:
+                h_align = self.resolve_run_hwnd()
+            except Exception:
+                h_align = int(self.bound_hwnd or 0)
+            if h_align and is_window(h_align):
+                from ..drivers.win32 import ensure_game_window_visible
+                ensure_game_window_visible(h_align, log_fn=lambda lv, m: LOG_BUS.log(lv, m))
         # 开启「一键执行弹出日志窗口」时，一点击就先弹出日志窗口（放在提前返回之前，绝不漏弹）
         self._maybe_pop_log_for_run()
         added = 0
@@ -1319,6 +1328,13 @@ class MainWindow(QMainWindow):
                 activate_window(int(hwnd))
             except Exception:
                 pass
+        # 非试运行时先确保游戏窗口完整处于屏幕工作区内（优先最大化自适应技巧，仍遮挡则慢速拖动标题栏），并放在弹出悬浮日志窗之前
+        if not dry_run and bool(self.settings.get("auto_align_game_window", True)):
+            try:
+                from ..drivers.win32 import ensure_game_window_visible
+                ensure_game_window_visible(int(hwnd), log_fn=lambda lv, m: LOG_BUS.log(lv, m))
+            except Exception:
+                pass
         if origin is None:
             self._active_task_id = None
         self._run_failed_global = False
@@ -1468,6 +1484,13 @@ class MainWindow(QMainWindow):
                     if now_m - self._last_min_restore_log_ts > 3.0:
                         self._last_min_restore_log_ts = now_m
                         LOG_BUS.info("检测到游戏窗口被最小化，已自动恢复到前台继续执行")
+                    # 最小化恢复后可能回到屏幕外的旧位置，顺手确认一次客户区完整可见（已在工作区内时零开销直接返回）
+                    if bool(self.settings.get("auto_align_game_window", True)):
+                        try:
+                            from ..drivers.win32 import ensure_game_window_visible
+                            ensure_game_window_visible(h_guard, log_fn=lambda lv, m: LOG_BUS.log(lv, m))
+                        except Exception:
+                            pass
                 except Exception:
                     pass
         items = LOG_BUS.drain(200)

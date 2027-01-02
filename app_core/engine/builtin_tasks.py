@@ -278,6 +278,9 @@ class MxzDailyRunner:
         # 全局弹窗/公告防护（用户全局规则）：任何任务点击前发现遮挡弹窗先点左下角位置关闭
         self._popup_guard_enabled = True
         self._popup_guard_busy = False
+        # 公告关窗连续失败计数与冷却（防两侧黑色画布吞点击时陷入无限点空白死循环）
+        self._ann_guard_fail_streak = 0
+        self._ann_guard_cooldown_until = 0.0
 
     # ---------- 全局弹窗防护 ----------
     def _find_guard_popup_kind(self, img, cr) -> str | None:
@@ -298,28 +301,146 @@ class MxzDailyRunner:
             return None
         return "公告/广告弹窗"
 
+    # ---------- 公告弹窗关窗策略（兼容两侧黑色无效画布竖条布局 bug） ----------
+    def _detect_black_side_canvas(self, img, cr) -> tuple[int, int]:
+        """检测画面左右两侧的纯黑/近黑无效画布宽度（客户区像素）。
+
+        正常灭星舟主页左边缘 x=35 为彩色场景（粉色云海 R/B 高），不会判定为黑画布；
+        当游戏出现竖状长条布局 bug 时两侧被纯黑遮罩画布覆盖，黑画布会吞掉鼠标点击。
+        """
+        try:
+            sx, sy = self._sx_sy(cr)
+            y0, y1 = max(0, int(70 * sy)), min(img.shape[0], int(cr.height * 0.94))
+            band = img[y0:y1:6, :, :]
+            if band.size == 0:
+                return 0, 0
+            maxch = band.max(axis=2)
+            col_p95 = np.percentile(maxch, 95, axis=0)  # 整列绝大多数像素都很暗才算画布，忽略偶发亮点
+            black = col_p95 < 24.0
+            left_w = 0
+            while left_w < len(black) and black[left_w]:
+                left_w += 1
+            right_w = 0
+            while right_w < len(black) and black[len(black) - 1 - right_w]:
+                right_w += 1
+            return int(left_w), int(right_w)
+        except Exception:
+            return 0, 0
+
+    def _announcement_back_pos(self, img, cr, variant: int = 0) -> tuple[int, int, str]:
+        """返回竖状长条类手机布局左下角「返回」位置（客户区像素）及来源说明。
+
+        优先级：匹配到的返回箭头图标中心 → 按两侧黑画布宽度推算的竖条内左下返回点 → 竖屏参考返回点 (639,923)。
+        该位置在弹窗外左下，距离「不再提醒」勾选框（约 x≥755）与「前往查看」按钮（x≥800）均有充足安全距离。
+        """
+        sx, sy = self._sx_sy(cr)
+        m = self._find_tpl(img, "返回图标1.png", threshold=0.85, roi=self._scale_roi((0, 860, 780, 110), cr), ocr_fallback=False)
+        if m is not None:
+            return int(m.center[0]), int(m.center[1]), "返回箭头图标(模板匹配)"
+
+        lw, rw = self._detect_black_side_canvas(img, cr)
+        if lw >= int(110 * sx) and lw < int(cr.width * 0.38):
+            strip_w = max(200, cr.width - lw - rw)
+            bx = int(round(lw + max(26 * sx, min(78 * sx, strip_w * 0.092))))
+            by = int(round(923 * sy))
+            if variant % 3 == 1:
+                bx += int(round(16 * sx))
+            elif variant % 3 == 2:
+                by = int(round(932 * sy))
+            return int(bx), int(by), f"竖条布局左下返回位(按左侧黑画布 {lw}px 推算)"
+        bx = int(round((635 + (14 if variant % 3 == 1 else (-12 if variant % 3 == 2 else 0))) * sx))
+        by = int(round((923 + (8 if variant % 3 == 2 else 0)) * sy))
+        return bx, by, "竖状长条参考左下返回位"
+
+    def _sanitize_ann_point(self, img, cr, tx: int, ty: int) -> tuple[int, int]:
+        """OCR 安全护栏：确保兜底点击点不落在「不再提醒/提醒/前往查看」等文字或勾选框上（左移避开）。"""
+        try:
+            sx, sy = self._sx_sy(cr)
+            items = self._ocr(img, roi=self._scale_roi((420, 820, 820, 145), cr))
+            for it in items:
+                t = _compact(getattr(it, "text", ""))
+                if not any(k in t for k in ("不再提醒", "今日不再", "本周不再", "提醒", "前往查看", "前往报名")):
+                    continue
+                box = getattr(it, "box", None)
+                xs = [int(p[0]) for p in box] if box else []
+                x_left = min(xs) if xs else int(getattr(it, "center_x", 860)) - 70
+                it_cy = int(getattr(it, "center_y", ty))
+                # 勾选框在文字左侧约 32px；点击点若靠近文字左缘/勾选框或高度重合，向左移到勾选框左侧至少 115px 处
+                danger_left = x_left - int(58 * sx)
+                if abs(ty - it_cy) < int(38 * sy) and tx > danger_left - int(105 * sx):
+                    lw, _ = self._detect_black_side_canvas(img, cr)
+                    min_x = max(lw + int(22 * sx), int(15 * sx))
+                    new_tx = max(min_x, x_left - int(185 * sx))
+                    if new_tx != tx:
+                        tx = int(new_tx)
+        except Exception:
+            pass
+        return int(tx), int(ty)
+
+    def _click_ann_back_fallback(self, img, cr, hwnd, dry_run: bool, variant: int = 0) -> None:
+        bx, by, how = self._announcement_back_pos(img, cr, variant=variant)
+        bx, by = self._sanitize_ann_point(img, cr, bx, by)
+        self.log("INFO", f"采用兜底策略：点击{how} ({bx},{by}) 关闭公告（避开勾选框与两侧黑画布）")
+        self._click_fast(bx, by, cr, hwnd, dry_run, f"{how}关闭公告", post_sleep=0.2)
+
     def _run_global_popup_guard(self, hwnd, dry_run: bool) -> None:
-        """全局规则：任务过程中出现弹窗公告/广告遮挡，点击左下角位置 `(640,922)` 关闭后再继续原任务点击。"""
+        """全局规则：任务过程中出现弹窗公告/广告遮挡先关弹窗再继续；若两侧黑画布吞掉左下空白点击，自动改点竖条左下返回位。"""
         if not self._popup_guard_enabled or self._popup_guard_busy or dry_run or not hwnd:
             return
         prev = self._popup_guard_busy
         self._popup_guard_busy = True
+        blank_tries = 0
         try:
-            for layer in range(4):
+            for layer in range(8):
                 self._check_stop()
-                img, cr = self._grab(hwnd)
-                kind = self._find_guard_popup_kind(img, cr)
+                if time.monotonic() < self._ann_guard_cooldown_until:
+                    # 冷却期间只放行奖励结算窗快速关闭，公告判定直接跳过以防卡死任务
+                    img, cr = self._grab(hwnd)
+                    if self._find_tpl(img, "恭喜获得标题.png", threshold=0.80, roi=self._scale_roi((620, 125, 490, 130), cr)) is None:
+                        return
+                    kind = "奖励结算弹窗"
+                else:
+                    img, cr = self._grab(hwnd)
+                    kind = self._find_guard_popup_kind(img, cr)
                 if kind is None:
+                    if self._ann_guard_fail_streak > 0:
+                        self.log("INFO", "全局弹窗防护：公告弹窗已成功关闭，恢复正常任务流程")
+                    self._ann_guard_fail_streak = 0
                     return
                 sx, sy = self._sx_sy(cr)
-                # 公告/广告弹窗内部有「不再提醒」勾选框，统一关窗点取窗口左下侧弹窗外安全空白 (35,800)（物理在弹窗外绝不误触内部控件）；
-                # 奖励结算窗点左下角真空白 (602,955)（避开 (640,922) 半透明返回箭头热区）。
-                tx, ty = (35 * sx, 800 * sy) if kind == "公告/广告弹窗" else (self._reward_blank_pt_ref[0] * sx, self._reward_blank_pt_ref[1] * sy)
-                self.log("WARN", f"全局弹窗防护：检测到{kind}遮挡界面，按全局规则点击左下角安全位置 ({int(round(tx))},{int(round(ty))}) 关闭（第 {layer + 1} 层）")
+                if kind == "公告/广告弹窗":
+                    # 前 2 击仍点原左下安全位 (35,800)：兼容「叠了多层公告，关掉一层下面还有一层」的正常情况
+                    if self._ann_guard_fail_streak == 0 and blank_tries < 2:
+                        blank_tries += 1
+                        tx, ty = int(round(35 * sx)), int(round(800 * sy))
+                        self.log("WARN", f"全局弹窗防护：检测到{kind}遮挡界面，先点左下安全空白 ({tx},{ty}) 关闭（第 {blank_tries} 击）")
+                        self._click_fast(tx, ty, cr, hwnd, dry_run, f"全局防护点左下安全位关闭{kind}", post_sleep=0.2)
+                        gone = self._poll_until(hwnd, lambda im, c: self._find_guard_popup_kind(im, c) != "公告/广告弹窗", timeout=0.65, dry_run=dry_run, interval=0.2)
+                        if gone:
+                            self._ann_guard_fail_streak = 0
+                        continue
+
+                    # 左下空白连点无效或已记录失败：改点竖状长条左下返回位
+                    reason = "之前空白位尝试未关闭该公告" if self._ann_guard_fail_streak > 0 else "左下安全空白连点 2 次未关闭公告（疑似黑画布吞点击）"
+                    self.log("WARN", f"全局弹窗防护：{reason}，改点竖状长条左下角返回位置关闭公告")
+                    self._click_ann_back_fallback(img, cr, hwnd, dry_run, variant=max(0, self._ann_guard_fail_streak - 1))
+                    gone = self._poll_until(hwnd, lambda im, c: self._find_guard_popup_kind(im, c) != "公告/广告弹窗", timeout=0.8, dry_run=dry_run, interval=0.2)
+                    if gone:
+                        self._ann_guard_fail_streak = 0
+                        continue
+                    self._ann_guard_fail_streak += 1
+                    if self._ann_guard_fail_streak >= 12:
+                        self._ann_guard_cooldown_until = time.monotonic() + 20.0
+                        self.log("WARN", "公告弹窗连续 12 次兜底尝试仍未关闭（可能为特殊界面文字误判或游戏异常），公告防护进入 20 秒冷却避免阻塞任务，继续执行原操作")
+                        return
+                    continue
+
+                # 奖励结算窗：保持左下真空白 (602,955) 关闭策略
+                tx, ty = self._reward_blank_pt_ref[0] * sx, self._reward_blank_pt_ref[1] * sy
+                self.log("WARN", f"全局弹窗防护：检测到{kind}遮挡界面，点击左下真空白 ({int(round(tx))},{int(round(ty))}) 关闭（第 {layer + 1} 层）")
                 self._click_fast(tx, ty, cr, hwnd, dry_run, f"全局防护点左下安全位关闭{kind}", post_sleep=0.2)
-                # 最多轮询 0.8s 等这一层消失；未消失下一轮继续补点（上限 4 层防死循环）
                 self._poll_until(hwnd, lambda im, c: self._find_guard_popup_kind(im, c) is None, timeout=0.8, dry_run=dry_run, interval=0.2)
-            self.log("WARN", "全局弹窗防护：连续关闭多层后仍可能存在残留遮挡，继续尝试当前操作（后续点击仍会持续触发防护）")
+            self.log("WARN", "全局弹窗防护：连续处理多层后仍可能存在残留遮挡，继续尝试当前操作")
         finally:
             self._popup_guard_busy = prev
 
@@ -931,6 +1052,7 @@ class MxzDailyRunner:
         last_login_click = -999.0
         last_notice_click = -999.0
         last_wait_log = -999.0
+        last_align_check = -999.0
         login_clicks = 0
         launch_clicks = 0
         prev_hwnd_seen = cur_hwnd
@@ -986,6 +1108,16 @@ class MxzDailyRunner:
                     restore_window_no_activate(target_hwnd)
                     self._sleep(0.5, dry_run=dry_run, scale=False)
                     continue
+
+                # 窗口防遮挡自动归位：确保客户区完整落在屏幕工作区内（顶边对齐/慢速拖动），避免后续点击被屏幕边缘截断
+                if not dry_run and bool(settings.get("auto_align_game_window", True)) and now - last_align_check >= 2.0:
+                    last_align_check = now
+                    try:
+                        from ..drivers.win32 import ensure_game_window_visible
+
+                        ensure_game_window_visible(target_hwnd, log_fn=self.log)
+                    except Exception:
+                        pass
 
             try:
                 img, cr = self._grab(target_hwnd)
@@ -1101,28 +1233,51 @@ class MxzDailyRunner:
         self._run_timed("公告检查与主页复位", self._step1_close_announcements_impl, hwnd, dry_run)
 
     def _step1_close_announcements_impl(self, hwnd, dry_run: bool) -> None:
-        self.log("INFO", "—— 第 1 步：检查并关闭游戏公告弹窗（仅点弹窗外安全空白位，绝不触碰「不再提醒」勾选框） ——")
-        max_rounds = 18
-        closed = 0
-        prev_sig = ""
-        same_cnt = 0
-        for rnd in range(1, max_rounds + 1):
-            self._check_stop()
-            img, cr = self._grab(hwnd)
-            is_modal, sig = self._announcement_modal_info(img, cr)
-            if not is_modal:
-                break
+        self.log("INFO", "—— 第 1 步：检查并关闭游戏公告弹窗（先点弹窗外安全空白；若连续点击无效则改点竖条左下返回位） ——")
+        max_rounds = 14
+        fail_streak = 0
+        # step1 本身就是关公告专用流程，执行期间挂起全局弹窗防护避免重复 OCR 与交叉点击
+        prev_busy = self._popup_guard_busy
+        self._popup_guard_busy = True
+        try:
+            for rnd in range(1, max_rounds + 1):
+                self._check_stop()
+                img, cr = self._grab(hwnd)
+                is_modal, sig = self._announcement_modal_info(img, cr)
+                if not is_modal:
+                    self._ann_guard_fail_streak = 0
+                    break
 
-            same_cnt = (same_cnt + 1) if (sig and sig == prev_sig) else 0
-            prev_sig = sig
-            # 在两个弹窗外安全点之间轮换；绝不使用 (640,922) 或弹窗内坐标，避免点到「今日/本周不再提醒」勾选框
-            pt = self.SAFE_OUTSIDE_CLICKS[same_cnt % len(self.SAFE_OUTSIDE_CLICKS)]
-            self.log("INFO", f"第 {rnd} 轮：识别到公告弹窗（{sig or '弹窗外遮罩'}），点击弹窗外安全空白点 {pt}")
-            self._click_ref(pt[0], pt[1], cr, hwnd, dry_run, "弹窗外安全空白处关闭公告")
-            closed += 1
-            self._sleep(0.85, dry_run=dry_run, scale=False)
-        else:
-            self.log("WARN", f"公告弹窗清理已达最大轮数 ({max_rounds})，停止继续点击并回灭星舟主页复位")
+                # 原策略：先点弹窗外左侧安全空白 (35,300)/(45,390)；绝不触碰「不再提醒」勾选框。
+                # 若连续点击 2 次都没反应（弹窗仍在），判定可能遇到两侧黑画布吞点击的游戏 bug，改点竖状长条左下返回位。
+                if fail_streak < 2:
+                    pt = self.SAFE_OUTSIDE_CLICKS[fail_streak % len(self.SAFE_OUTSIDE_CLICKS)]
+                    self.log("INFO", f"第 {rnd} 轮：识别到公告弹窗（{sig or '弹窗外遮罩'}），点击弹窗外安全空白点 {pt}")
+                    self._click_ref(pt[0], pt[1], cr, hwnd, dry_run, "弹窗外安全空白处关闭公告")
+                else:
+                    self.log("WARN", f"第 {rnd} 轮：原空白位已连续点击 {fail_streak} 次未生效，切换为点击竖状长条左下角返回位置关闭公告")
+                    self._click_ann_back_fallback(img, cr, hwnd, dry_run, variant=fail_streak)
+
+                self._sleep(0.85, dry_run=dry_run, scale=False)
+                # 重新检查弹窗：已消失或底部核心文案已变化（去掉倒计时数字，说明旧层关掉露出了新一层）都视为点击有效；
+                # 只有「弹窗仍在且核心文案完全没变」才说明这一击没反应（如两侧黑画布吞点击），累计失败连击。
+                import re as _re
+
+                cur_core = _re.sub(r"\d+", "", sig or "")
+                img_after, cr_after = self._grab(hwnd)
+                still_modal, after_sig = self._announcement_modal_info(img_after, cr_after)
+                after_core = _re.sub(r"\d+", "", after_sig or "")
+                if not still_modal:
+                    fail_streak = 0
+                    self._ann_guard_fail_streak = 0
+                elif cur_core and after_core and cur_core != after_core:
+                    fail_streak = 0
+                else:
+                    fail_streak += 1
+            else:
+                self.log("WARN", f"公告弹窗清理已达最大轮数 ({max_rounds})，停止继续点击并回灭星舟主页复位")
+        finally:
+            self._popup_guard_busy = prev_busy
 
         self.ensure_mxz_main(hwnd, dry_run, attempts=3)
 
